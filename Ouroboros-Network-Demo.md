@@ -1,3 +1,12 @@
+The `Ouroboros-Network` demo application can show case a few milestones of the `ouroboros-network` suite:
+
+* Multiplexing layer: which allows to run multiple mini-protocols over a single bearer (unix socket in this demo);
+* PingPong, ChainSync and BlockFetch protocols, developed using session type framework [typed-protocols](https://github.com/input-output-hk/ouroboros-network/tree/master/typed-protocols);
+* [protocol pipelining](https://en.wikipedia.org/wiki/Protocol_pipelining) which is achieved within the session type framework;
+* multiplexing two ping pong protocols;
+* the chain sync protocol;
+* the block fetch protocol multiplexed with the chain sync protocol; Downloading blocks from multiple peers, prioritisation of peers from whom a peer can download blocks.
+
 # PingPong demo
 
 Run pingpong demo server
