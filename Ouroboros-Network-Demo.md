@@ -48,7 +48,7 @@ Recv MsgPong
 Send MsgDone
 ```
 
-### PingPong2 Demo
+# PingPong2 Demo
 This will multiplex two ping pong protocols through a single unix socket.
 
 You can run the server with
@@ -89,8 +89,7 @@ The output from the client will be something like:
 
 There are two client-server pairs communicating, each pair is indicated by `1` or `2`. 
 
-
-### ChainSync Demo
+# ChainSync Demo
 
 Run a single chain sync protocol, you can run a server with:
 ```
@@ -101,7 +100,7 @@ and a client with
 cabal new-run ouroboros-network:chain-sync-demo -- chainsync client ./chain-sync.sock
 ```
 
-### BlockFetch Demo
+# BlockFetch Demo
 Mulitplex chain sync and block fetch protcols over a single unix socket.  You can run a server with:
 ```
 cabal new-run ouroboros-network:chain-sync-demo -- blockfetch server ./block-fetch.sock
