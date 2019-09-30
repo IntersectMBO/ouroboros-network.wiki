@@ -26,7 +26,7 @@ The measures of interest:
  - [x] Time to store and forward blocks of different sizes between directly connected peers.
  - [ ] Time to distribute a maximum size block (2Mb) through a fully connected (every peer is a hot peer). This represents a practically unachievable best case (to give upper bounds).
  - [ ] Time to distribute various block sizes through randomly selected graphs - looking for any effective correlation between graph theoretic measures (e.g. characteristic path length) and data diffusion measures (CDF of time to diffuse). This gives an estimate of likely starting conditions for any optimisation algorithm.
- - [ ] Node promiscuity - can a node (from purely local measures) - that its "well connected" to other nodes (i.e highly unlikely to receive a block too late to build on it).
+ - [ ] Centrality/Isolation of a node - can a node (from purely local measures) - that its "well connected" to other nodes (i.e highly unlikely to receive a block too late to build on it).
 
 
 Other things 
