@@ -5,4 +5,5 @@ Need an approach to measure the optimality of the peer selection algorithm. This
 Literature discusses path length - and that is our starting point that of the _Characteristic Path Length_ [Watts99], but there is a need to understand whether the _topography_ of the final connectivity represents a good enough solution to meet the _data diffusion liveness_ goals needed to ensure that data diffusion does not becomes a significant factor in the chain growth quality.
 
 The goal is to create an assessment tool/regime that:
- a) permits us to quantify the liveliness for blocks of a given size in network topographies taken from a realistic network topologies. 
+1. permits us to quantify the liveliness for blocks of a given size in network topographies taken from a realistic network topographies (topographies are topologies which include measures - on their edges - that capture causality/performance issues of interest).
+2. 
