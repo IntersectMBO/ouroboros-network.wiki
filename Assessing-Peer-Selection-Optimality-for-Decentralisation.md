@@ -12,15 +12,15 @@ The goal is to create an assessment tool/regime that:
 # Method
 
 The parameters of the system: 
- - the set of all nodes under consideration along with their permitted connectivity (model firewall based deployments).
- - the one-way ∆Q of all pairs
- - the ability to change (as a function of time) the topography
+ 1. the set of all nodes under consideration along with their permitted connectivity (model firewall based deployments).
+ 2.  the one-way ∆Q of all pairs
+ 3. the ability to change (as a function of time) the topography
     - simulate major network events (eg cable failure)
     - simulate nodes failing
     - simulate effect of bearer level DDoS against a particular peers.
- - the effect of network capacity (bandwidth) for given peers
- - promotion / demotion algorithm (selection of warm / hot peers from the cold / warm sets)
- - parameters of the gossip algorithm (e.g no of peers, random / non-random responses, etc)
+ 4. the effect of network capacity (bandwidth) for given peers
+ 5. promotion / demotion algorithm (selection of warm / hot peers from the cold / warm sets)
+ 6. parameters of the gossip algorithm (e.g no of peers, random / non-random responses, etc)
 
 The measures of interest:
  - [x] Time to store and forward blocks of different sizes between directly connected peers.
@@ -28,8 +28,12 @@ The measures of interest:
  - [ ] Time to distribute various block sizes through randomly selected graphs - looking for any effective correlation between graph theoretic measures (e.g. characteristic path length) and data diffusion measures (CDF of time to diffuse). This gives an estimate of likely starting conditions for any optimisation algorithm.
  - [ ] Centrality/Isolation of a node - can a node (from purely local measures) - that its "well connected" to other nodes (i.e highly unlikely to receive a block too late to build on it).
 
+## Outline steps
+ - [x] Basic PoC of approach - covering points 1, 2 and 4 in method above.
+ - [ ] 
 
-Resources
+
+## Resources
 [Watt99]
 
 [Inter-region latencies for AWS](https://www.cloudping.co/) - to be taken with pinch of salt, asymmetry is telling, method is probably measuring an upper bound.
