@@ -43,7 +43,7 @@ The measures of interest:
 ## Resources
 [Watts99](https://www.amazon.co.uk/Small-Worlds-Randomness-Princeton-Complexity/dp/0691117047)
 
-[Characteristic Path Length](...)
+[Characteristic Path Length](./Characteristic-Path-Length)
 
 [Inter-region latencies for AWS](https://www.cloudping.co/) - to be taken with pinch of salt, asymmetry is telling, method is probably measuring an upper bound.
 
