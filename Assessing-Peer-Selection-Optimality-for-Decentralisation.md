@@ -21,3 +21,8 @@ The parameters of the system:
  - the effect of network capacity (bandwidth) for given peers
  - promotion / demotion algorithm (selection of warm / hot peers from the cold / warm sets)
  - parameters of the gossip algorithm (e.g no of peers, random / non-random responses, etc)
+
+The measures of interest:
+ - [x] Time to store and forward blocks of different sizes between directly connected peers.
+ - [ ] Time to distribute a maximum size block (2Mb) through a fully connected (every peer is a hot peer). This represents a practically unachievable best case (to give upper bounds).
+ - [ ] Time to distribute various block sizes through randomly selected graphs - looking for any effective correlation between graph theoretic measures (e.g. characteristic path length) and data diffusion measures (CDF of time to diffuse).
