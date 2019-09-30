@@ -6,4 +6,5 @@ Literature discusses path length - and that is our starting point that of the _C
 
 The goal is to create an assessment tool/regime that:
 1. permits us to quantify the liveliness for blocks of a given size in network topographies taken from a realistic network topographies (topographies are topologies which include measures - on their edges - that capture causality/performance issues of interest).
-2. 
+2. can be used for investigating the peer selection algorithm as a standalone problem. With the aim of using the executable specification directly in the deployed system.
+3. take data gathered as part of the deployment to both hone the underlying topographical data and to assess how effective the peer selection algorithm has been in practice.
