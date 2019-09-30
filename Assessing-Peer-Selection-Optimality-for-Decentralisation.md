@@ -9,3 +9,15 @@ The goal is to create an assessment tool/regime that:
 2. can be used for investigating the peer selection algorithm as a standalone problem. With the aim of using the executable specification directly in the deployed system.
 3. take data gathered as part of the deployment to both hone the underlying topographical data and to assess / home the effectiveness of the peer selection algorithm.
 
+# Method
+
+The parameters of the system: 
+ - the set of all nodes under consideration along with their permitted connectivity (model firewall based deployments).
+ - the one-way $\Delta Q$ of all pairs
+ - the ability to change (as a function of time) the topography
+    - simulate major network events (eg cable failure)
+    - simulate nodes failing
+    - simulate effect of bearer level DDoS against a particular peers.
+ - the effect of network capacity (bandwidth) for given peers
+ - promotion / demotion algorithm (selection of warm / hot peers from the cold / warm sets)
+ - parameters of the gossip algorithm (e.g no of peers, random / non-random responses, etc)
