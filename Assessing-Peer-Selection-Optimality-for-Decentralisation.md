@@ -30,7 +30,14 @@ The measures of interest:
 
 ## Outline steps
  - [x] Basic PoC of approach - covering points 1, 2 and 4 in method above.
- - [ ] 
+ - [ ] Take PoC and build appropriate harness to support remaining item in method above.
+ - [ ] Implement the measures
+    - [ ] Design visualisation
+ - [ ] Implement (in model gossip, promotion / demotion 
+ - [ ] Evaluate for initial guess of parameters
+ - [ ] Design optimisation criteria
+ - [ ] Run optimisations to confirm
+
 
 
 ## Resources
