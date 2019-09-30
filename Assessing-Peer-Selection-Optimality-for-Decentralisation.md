@@ -13,7 +13,7 @@ The goal is to create an assessment tool/regime that:
 
 The parameters of the system: 
  - the set of all nodes under consideration along with their permitted connectivity (model firewall based deployments).
- - the one-way $\Delta Q$ of all pairs
+ - the one-way ∆Q of all pairs
  - the ability to change (as a function of time) the topography
     - simulate major network events (eg cable failure)
     - simulate nodes failing
