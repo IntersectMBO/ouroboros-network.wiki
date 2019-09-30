@@ -29,4 +29,9 @@ The measures of interest:
  - [ ] Centrality/Isolation of a node - can a node (from purely local measures) - that its "well connected" to other nodes (i.e highly unlikely to receive a block too late to build on it).
 
 
-Other things 
+Resources
+[Watt99]
+
+[Inter-region latencies for AWS](https://www.cloudping.co/) - to be taken with pinch of salt, asymmetry is telling, method is probably measuring an upper bound.
+
+[Resources on broadband deployments etc](https://github.com/stevesong/awesome-connectivity-info)
