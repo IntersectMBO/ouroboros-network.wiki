@@ -33,7 +33,7 @@ The measures of interest:
  - [ ] Take PoC and build appropriate harness to support remaining item in method above.
  - [ ] Implement the measures
     - [ ] Design visualisation
- - [ ] Implement (in model gossip, promotion / demotion 
+ - [ ] Implement (in model gossip), promotion / demotion 
  - [ ] Evaluate for initial guess of parameters
  - [ ] Design optimisation criteria
  - [ ] Run optimisations to confirm
