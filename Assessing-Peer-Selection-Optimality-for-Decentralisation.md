@@ -9,7 +9,7 @@ The goal is to create an assessment tool/regime that:
 2. can be used for investigating the peer selection algorithm as a standalone problem. With the aim of using the executable specification directly in the deployed system.
 3. take data gathered as part of the deployment to both hone the underlying topographical data and to assess / home the effectiveness of the peer selection algorithm.
 
-# Method
+# Simulation method
 
 The parameters of the system: 
  1. the set of all nodes under consideration along with their permitted connectivity (model firewall based deployments).
