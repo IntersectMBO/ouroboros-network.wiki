@@ -9,7 +9,6 @@ cardano-ping is a demo mux application that can be used to troubleshoot cardano-
 * `j/json` output in json format,
 * `p/port` portnumber to connect to, defaults to 3001.
 *  `q/quiet` quiet flag, csv/json only output.
-  ]
 
 
 ## Example usage
