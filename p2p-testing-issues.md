@@ -1,5 +1,6 @@
 * [#3384](https://github.com/input-output-hk/ouroboros-network/issues/3384) Inject accept errors in net-sim
-  - effort:     easy, coverage:can reveal bugs
+  - effort:     easy
+  - coverage:can reveal bugs
   - importance: esseintial
 
 * [#3378](https://github.com/input-output-hk/ouroboros-network/issues/3378) Network simulator should allow to specify BearerInfo scripts per connection
