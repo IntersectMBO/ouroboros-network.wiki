@@ -79,7 +79,7 @@
   - coverage:   lifts p2p-governor property to net-sim setting
   - depends:    [#2764](https://github.com/input-output-hk/ouroboros-network/issues/2764)
   - effort:     moderate-to-difficult
-  - importance: nice to have 
+  - importance: important
 
 * [#3325](https://github.com/input-output-hk/ouroboros-network/issues/3325) Coverage test for connection manager trace transitions
   - coverage:   a small gain
