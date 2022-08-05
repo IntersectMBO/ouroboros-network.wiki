@@ -1,4 +1,4 @@
-_**DISCLAIMER: This document is a work in progress, discussion on the document takes place in the issue #3940**_
+_**DISCLAIMER: This document is a work in progress, discussion on the document takes place in the issue [#3940](https://github.com/input-output-hk/ouroboros-network/issues/3940)**_
 
 # Introduction
 
