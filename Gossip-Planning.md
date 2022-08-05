@@ -1,3 +1,5 @@
+_**DISCLAIMER: This document is a work in progress, discussion on the document takes place in the issue #3940**_
+
 # Introduction
 
 Cardano nodes and the interactions between them are combined together within a networking layer, which distributes information about transactions and block creation among all active nodes. This is how the system carries out the Ouroboros protocol, specifically via diffusing, validating, adding new blocks to the chain, and verifying transactions. A distributed network of nodes must be resilient enough to cope with failures or capacity restrictions while minimizing communication delays.
