@@ -2,15 +2,17 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
 
 # Table of Contents
 
+- [Table of Contents](#table-of-contents)
 - [Introduction](#introduction)
   * [Context](#context)
   * [Current Situation](#current-situation)
   * [Goal and Caveats](#goal-and-caveats)
 - [Plan](#plan)
   * [Things to consider](#things-to-consider)
+  * [Discussion](#discussion)
   * [Things that are somewhat decided](#things-that-are-somewhat-decided)
   * [Technicalities](#technicalities)
-    + [Notes](#notes)
+  * [Notes](#notes)
 
 # Introduction
 
@@ -90,7 +92,7 @@ separated into 2: Local Peers and Public Peers. Public Peers consist of both man
 configured addresses and/or ledger peers. Promoting/Demoting Root Peers establishes the
 Known, Established and Active peer sets. More details in the image below:
 
-![Peer Discovery on Cardano](./peer-discovery.jpg)
+![Peer Discovery on Cardano](https://docs.cardano.org/static/aca7c9d1550e032484f4e65cd9c433f8/0f98f/peer-discovery.jpg)
 
 All these sets ought to have targets and/or policies that the P2P Governor needs to try to
 ensure. Targets and policies serve multiple purposes such as resource management and
@@ -142,29 +144,38 @@ regarding Eclipse Evasion is going to be detailed in a different document.
 - How to Gossip?
   - Design MiniProtocol state machine
   - Design MiniProtocol implementation
+  - More ?
 
-- How to select peers to gossip from?
+- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
   - Is Gossiping only with upstream peers sufficient?
   - Should we gossip with Cold peers?
   - Should we gossip what Established peers?
+  - More ?
 
-- How to identity peers to gossip about?
-  - Should we verify they are/were contactable/online?
-  - Should we know about the peer's server hard limit?
-
-- How to decide which peers to gossip about?
+- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
+  - How to identity peers to gossip about?
+    - Should we verify they are/were contactable/online?
+    - Should we know about the peer's server hard limit?
   - Should they be picked at random?
   - Should we let others know about adversarial nodes too?
+  - More ?
 
-- When to or not to gossip?
+- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
   - Should we have targets for Gossip Peers
   - In what context does it make sense to gossip (i.e. while bootstrapping, syncing, caught up, all the time)?
   - Should any type of node not Gossip (BP, Relay, Wallet, etc..)?
   - Should we churn gossip peers?
+  - Should we have a target for hot Gossip peers?
+  - More ?
 
-- Should we have a target for hot Gossip peers?
+## Discussion
 
-- More ?
+Having a separate GitHub issue for each question, where people can discuss it and further refine the plan in a transparent, open-source manner seems the best approach. This Wiki page should get updated accordingly with a concise summary of what's been discussed/decided in each issue. With this being said here are in somewhat chronological order the issues the networking team needs to figure out in order to implement Gossip:
+
+- [Set out the arguments that support the thesis that the appropriate preconditions are understood and in place so that Gossip can work](https://github.com/input-output-hk/ouroboros-network/issues/3956)
+- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
+- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
+- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
 
 ## Things that are somewhat decided
 
@@ -172,7 +183,7 @@ regarding Eclipse Evasion is going to be detailed in a different document.
   - Have a Gossip MiniProtocol state machine
   - Have a Gossip MiniProtocol implementation
 
-- How to select peers to gossip from?
+- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
   - The gossiping process will have to start from the peers to which we are (initially)
     connected - that will be either the bootstrap peers (which can be seen as a
     pre-loading of the ledger peer cache) or the off-chain ledger peers themselves
@@ -182,7 +193,11 @@ regarding Eclipse Evasion is going to be detailed in a different document.
   - It might be worth to split this topic into a separate issue "Outline of Gossip
     Bootstrap"
 
-- How to identity peers to gossip about?
+- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
+  - They can be picked at random
+  - There's no way one can really know for sure if a node is adversarial. The
+    only information one might have are recent failures with the given node, but
+    that does automatically makes on adversarial.
   - Only gossip about peers that let us know they want to relay blocks
     - Should this handshake information be voluntary?
   - Try to only gossip about non-ledger peers
@@ -192,13 +207,7 @@ regarding Eclipse Evasion is going to be detailed in a different document.
     no way to verify this information and an adversarial entity could use this
     information.
 
-- How to decide which peers to gossip about?
-  - They can be picked at random
-  - There's no way one can really know for sure if a node is adversarial. The
-    only information one might have are recent failures with the given node, but
-    that does automatically makes on adversarial.
-
-- When to or not to gossip?
+- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
   - Have a target for Gossip Peers (does not need to be explicit: we already have ledger
     peer target)
   - Probably in bulk sync we won't be wanting to perform gossiping
@@ -207,25 +216,24 @@ regarding Eclipse Evasion is going to be detailed in a different document.
   - Gossip should be turned off for BPs. There is no reason to gossip about a peer which
     runs in the InitiatorOnlyDiffusionMode. However, this option should be controlled by a
     Daedalus user.
-
-- Should we have a target for hot Gossip peers?
+  - Should we have a target for hot Gossip peers?
   - We might want to make the outbound-governor more aggressive on replacing ledger peers
     with non-ledger peers if they are available (and the ledger peer target is met)
-
-- More ?
 
 ## Technicalities
 
 - How to Gossip
   - Implement the Gossip MiniProtocol using typed-protocols
 
-- How to
+- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
   - We should decouple policy from the mechanism. The policy would decide from the available peers
     which ones we should choose for gossip. The policy should know which peers are
     ledger peers: this would allow us to have a policy in which at least 20%
     to-gossip peers are ledger peers or at least 1 to-gossip peer is a ledger peer, etc.
 
-- How to identity peers to gossip about?
+- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
+  - Sample from a uniform distribution or according to some other metric
+    - Could a metric be server hard limit of the peer?
   - Extend handshake so we can have information about which peers want to relay blocks
     - Possibly do that in a different thread and push the peers to a queue, and have a
       validator which pulls them on the other side, runs the handshake (with a reasonable
@@ -236,21 +244,14 @@ regarding Eclipse Evasion is going to be detailed in a different document.
     - Maybe perform one query to ledger so we can put all local/public configured peers
     into the ledger peer set
 
-- How to decide which peers to gossip about?
-  - Sample from a uniform distribution or according to some other metric
-    - Could a metric be server hard limit of the peer?
-
-- When to or not to gossip?
+- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
   - Add a new target for Gossip Peers in the P2P Governor
     - Implement its logic
-
   - Add a new topology configuration option to enable/disable gossip as a feature
     - It can be enabled/disabled on the file by reloading the configuration
   - Add documentation explicitly saying Gossip should be disabled for BPs
 
-- More ?
-
-### Notes
+## Notes
 
 - Network Design PDF should be updated (page 26), it mentions our design is to augment
   random gossip with two layers of control loop to address eclipse attacks and too many long
