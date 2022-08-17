@@ -19,9 +19,7 @@ layer, which distributes information about transactions and block creation among
 active nodes. This is how the system carries out the Ouroboros protocol, specifically via
 diffusing, validating, adding new blocks to the chain, and verifying transactions. A
 distributed network of nodes must be resilient enough to cope with failures or capacity
-restrictions while minimizing communication delays.  In the [Shelly network
-design](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x86
-64-linux/latest/download/2), two separate sets of connections may be identified:
+restrictions while minimizing communication delays.  In the [Shelly network design](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x8664-linux/latest/download/2), two separate sets of connections may be identified:
 
 - Upstream nodes provide blocks minted elsewhere in the network; Downstream nodes receive
 - blocks that are relayed from upstream nodes and those that are minted locally.
