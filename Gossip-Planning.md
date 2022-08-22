@@ -10,8 +10,7 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
 - [Plan](#plan)
   * [Things to consider](#things-to-consider)
   * [Discussion](#discussion)
-  * [Things that are somewhat decided](#things-that-are-somewhat-decided)
-  * [Technicalities](#technicalities)
+  * [Things that are somewhat decided & technicalities](#things-that-are-somewhat-decided---technicalities)
   * [Notes](#notes)
 
 # Introduction
@@ -177,79 +176,33 @@ Having a separate GitHub issue for each question, where people can discuss it an
 - [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
 - [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
 
-## Things that are somewhat decided
+## Things that are somewhat decided & technicalities
 
-- How to Gossip
-  - Have a Gossip MiniProtocol state machine
-  - Have a Gossip MiniProtocol implementation
+For now Gossip is being idealized as a Request-Response type of protocol, that will happen asynchronously as a way for the node to obtain more known peers (cold in particular). Only established peers should be picked to gossip to (i.e. start a request-response protocol). Being on the request-ing end of the protocol, one has to first decide roughly 3 things:
 
-- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
-  - The gossiping process will have to start from the peers to which we are (initially)
-    connected - that will be either the bootstrap peers (which can be seen as a
-    pre-loading of the ledger peer cache) or the off-chain ledger peers themselves
-  - Ledger peers with more stake, will know more gossip peers, the choice of which
-    established ledger peers to gossip with should be random, this will preserve the stake
-    distribution. We ought to also gossip with non-ledger peers.
-  - It might be worth to split this topic into a separate issue "Outline of Gossip
-    Bootstrap"
+- When to gossip;
+- Who to gossip with;
+- How/how many to pick from the established peers to perform gossip with?
 
-- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
-  - They can be picked at random
-  - There's no way one can really know for sure if a node is adversarial. The
-    only information one might have are recent failures with the given node, but
-    that does automatically makes on adversarial.
-  - Only gossip about peers that let us know they want to relay blocks
-    - Should this handshake information be voluntary?
-  - Try to only gossip about non-ledger peers
-    - How to know a local/public configured peer is a ledger one? Does it matter?
-      - Is the tradeoff of querying the peer in the ledger worth it?
-  - It does not really make sense to know the peer's server hard limit: there's
-    no way to verify this information and an adversarial entity could use this
-    information.
+The Peer Selection Governor should be the component to decide when a node should perform Gossip. The legacy gossip mechanism present in the Peer Selection Governor will consider the target number of Known Peers and some rate limit of gossip requests variable to decide when to perform gossip. We can re-use this but there might be other conditions, such as:
 
-- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
-  - Have a target for Gossip Peers (does not need to be explicit: we already have ledger
-    peer target)
-  - Probably in bulk sync we won't be wanting to perform gossiping
-  - Have a way to turn Gossip on/off
-  - Have a way to churn gossip peers (
-  - Gossip should be turned off for BPs. There is no reason to gossip about a peer which
-    runs in the InitiatorOnlyDiffusionMode. However, this option should be controlled by a
-    Daedalus user.
-  - Should we have a target for hot Gossip peers?
-  - We might want to make the outbound-governor more aggressive on replacing ledger peers
-    with non-ledger peers if they are available (and the ledger peer target is met)
+- Is Gossip enabled?
+- Are we in Bulk-Sync?
 
-## Technicalities
+After deciding when to perform gossip, the next step is to decide which peers to pick to gossip with, since the Peer Selection Governor already has a mechanism to decide how many to pick (legacy system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). We need to know which peers are available to perform gossip requests to by either getting that information from handshake or from configuration files. We need 1 of 3 possible options:
 
-- How to Gossip
-  - Implement the Gossip MiniProtocol using typed-protocols
+- NoGossip - Gossip is disabled globally
+- GossipPublic - Gossip is enabled and my address is public (i.e. requests and replies to gossip)
+- GossipPrivate - Gossip is enabled but my address is private (i.e. only starts requests, does not reply)
 
-- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
-  - We should decouple policy from the mechanism. The policy would decide from the available peers
-    which ones we should choose for gossip. The policy should know which peers are
-    ledger peers: this would allow us to have a policy in which at least 20%
-    to-gossip peers are ledger peers or at least 1 to-gossip peer is a ledger peer, etc.
+According to each peers gossip willingness information, we decide which peers are available to perform gossip with. Having this sorted, all it's left is to pick a random set of peers from the established to-gossip set and a Gossip request shall be initialized to all peers that were picked.
 
-- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
-  - Sample from a uniform distribution or according to some other metric
-    - Could a metric be server hard limit of the peer?
-  - Extend handshake so we can have information about which peers want to relay blocks
-    - Possibly do that in a different thread and push the peers to a queue, and have a
-      validator which pulls them on the other side, runs the handshake (with a reasonable
-      timeout), and makes it available to the outbound-governor. We could also consider
-      validating peers in bulk (5 at a time) - but one should think if this is necessary.
-  - Have distinct ledger peers set so we can distinguish them; non-ledger peers will be
-  all non-members of it
-    - Maybe perform one query to ledger so we can put all local/public configured peers
-    into the ledger peer set
+On the replying side of the Gossip protocol we only have to know how are we going to reply the request. The request comes with an upper-limit about the maximum number of peers the node is asking for. We do not need to know if we already replied to this peer recently since gossip requests should have a decent retry delay for each peer. 
 
-- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
-  - Add a new target for Gossip Peers in the P2P Governor
-    - Implement its logic
-  - Add a new topology configuration option to enable/disable gossip as a feature
-    - It can be enabled/disabled on the file by reloading the configuration
-  - Add documentation explicitly saying Gossip should be disabled for BPs
+The gossip-about set should not include known-to-be-ledger peers and peers that have expressed their unwillingness to participate in Gossip, either via configuration file, whether by handshake. The gossip-about set should be picked at random.
+
+Having a TTL both for to-gossip peers and gossip-result peers could be a good idea; to-gossip TTL would serve the purpose to attempt to refresh information about a peer's willingness to participate in gossip and gossip-result peers TTL would serve to either garbage-collect old gossip peers or retry verifying them. However, since we already churn 20% of each targets every hour, this churning mechanism might be sufficient.
+
 
 ## Notes
 
