@@ -179,7 +179,7 @@ In essence there are 3 phases to Gossip:
 
 ## Discussion
 
-Having a separate GitHub issue for each question, where people can discuss it and further refine the plan in a transparent, open-source manner seems the best approach. This Wiki page should get updated accordingly with a concise summary of what's been discussed/decided in each issue. With this being said here are in somewhat chronological order the issues the networking team needs to figure out in order to implement Gossip:
+The ideal method appears to be to create a unique GitHub issue for each question, so people can discuss it and further develop the strategy in a transparent, open-source manner. This Wiki page should be updated with a brief explanation of what was discussed/decided in each topic. With that in mind, below are the issues that the networking team will need to resolve in order to implement Gossip: 
 
 - [Set out the arguments that support the thesis that the appropriate preconditions are understood and in place so that Gossip can work](https://github.com/input-output-hk/ouroboros-network/issues/3956)
 - [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
@@ -192,36 +192,36 @@ For now Gossip is being idealized as a Request-Response type of protocol, that w
 
 ### Requesting Gossip Peers
 
-This is the first phase of the gossip protocol. The Peer Selection Governor should be the component to decide when a node should perform Gossip. The legacy gossip mechanism present in the Peer Selection Governor will consider the target number of Known Peers and some rate limit of gossip requests variable to decide when to perform gossip. We can re-use this but there might be other conditions, such as:
+The initial stage of the gossip protocol. The Peer Selection Governor should determine when a node should do Gossip. Currently, the Peer Selection Governor's legacy gossip mechanism will consider the target number of Known Peers and some rate limit of gossip requests variable to decide when to do gossip. We can reuse this, however there may be additional conditions, such as:
 
 - Is Gossip enabled?
 - Are we in Bulk-Sync?
 
-After deciding when to perform gossip, the next step is to decide which peers to pick to gossip with, since the Peer Selection Governor already has a mechanism to decide how many to pick (legacy system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). We need to know which peers are available to perform gossip requests to, by either getting that information from handshake or from configuration files. This implies changes in the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes).
+The next step is to choose which peers to perform gossip with since the Peer Selection Governor already provides a method for choosing how many peers to perform gossip with (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make gossip requests, we need to know which peers are available. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
 
-According to each peer's gossip willingness information, we decide which peers are available to perform gossip with. Only established peers should be picked to gossip to (i.e. start a request-response protocol), as the valency of this set of peers is sufficiently high (if, in future, we decide that we do need to gossip with cold peers, we can make peers 'warm' anyway).
+We decide which peers are available to gossip with based on their gossip willingness information. Only established peers should be chosen to gossip with (i.e. start a request-response protocol), as their valency is sufficiently high (if, in the future, we decide that we do need to gossip with cold peers, we can make them 'warm' anyway).
 
-Having this sorted, all it's left is to pick a random set of peers from the established to-gossip set and a Gossip request shall be initialized to all peers that were picked. Note that the current legacy gossip mechanism will use the target number of Known Peers to decide when to perform gossip; ideally will ask for enough to make the node meet this target, so we ought to divide the number of peers that are being requested by the number of to-gossip peers sampled.
+With this resolved, all that remains is to select a random set of peers from the established to-gossip set, and a Gossip request will be sent to all of the selected peers. It should be noted that the present legacy gossip mechanism will utilise the target number of Known Peers to decide when to execute gossip; ideally, it will ask for enough peers to make the node meet this target, therefore we should divide the number of peers requested by the number of to-gossip peers sampled.
 
-Note that the protocol should setup a global maximum number of peers to be requested on the client side, so we can protect ourselves from adversarial nodes trying to OOM nodes by replying them with GB worth of peers. Probably this limit should depend on the target value.
+It should be noted that the protocol should establish a global maximum number of peers that can be requested on the client side, so that we can protect ourselves against malicious nodes that try to OOM nodes by responding with GB worth of peers. This limit should most likely be determined by the target value.
 
 ### Replying with Gossip Peers
 
-On the replying side of the Gossip protocol we only have to decide which peers to send to the requesting side. The request comes with an upper-limit about the maximum number of peers the node is asking for. We do not need to know if we already replied to this peer recently since gossip requests should have a decent retry delay for each peer.
+The Gossip protocol's replying side merely requires us to choose which peers to send to the requesting side. The request includes an upper limit on the maximum number of peers requested by the node. We don't need to know if we've recently answered to this peer because gossip requests should have a reasonable retry delay for each peer.
 
-The only important constraint is that the gossip-about set should not include known-to-be-ledger peers and peers that have expressed their unwillingness to participate in Gossip, either via configuration file, or via handshake. This implies the node to keep track of which peers are ledger ones and also requires that root peers are correctly setup with private gossip-willingness flags in order to avoid risking exposing vulnerable information about their ledger peers. The gossip-about set should be picked at random. 
+The only relevant restriction is that peers who are known-to-be-ledger peers and those who have explicitly stated they do not wish to participate in gossip via configuration files or handshakes should not be included in the gossip-about set. This implies that the node must keep track of which peers are ledger peers and that root peers must be properly configured with private gossip-willingness flags in order to prevent the possibility of disclosing sensitive information about their ledger peers. The gossip-about set should be picked at random.
 
-Having a TTL both for to-gossip peers and gossip-result peers could be a good idea; to-gossip TTL would serve the purpose to attempt to refresh information about a peer's willingness to participate in gossip and gossip-result peers TTL would serve to either garbage-collect old gossip peers or retry verifying them. However, since we already churn 20% of each targets every hour, this churning mechanism might be sufficient.
+Having a TTL both for to-gossip peers and gossip-result peers could be a good idea; to-gossip TTL would serve the purpose to attempt to refresh information about a peer's willingness to participate in gossip and gossip-result peers TTL would serve to either garbage-collect old gossip peers or retry verifying them. However, since we already churn 20% of each targets every hour, this current churning mechanism might be sufficient.
 
-Note that there will also be an upper bound for how large a response can be, so the server must not send more data than that. So even if the client request 100000 addresses it will only receive lets say 50 (if only that many addresses will fit into the limit).
+It should be noted that there will be a limit to how large a response can be, thus the server must not provide more data than that. So, even if the client requests 100000 addresses, the client will only receive, say, 50. (if only that many addresses will fit into the limit).
 
 ### Receiving and handling the gossip peer response set
 
-The last phase of the gossip protocol is when a node finally receives gossip peers from some upstream one. There's few things to do at this stage. After receiving the result set it was considered to perform some form of peer validation, e.g. check if they are contactable - the point of this test is to avoid propagating bad addresses via gossip - however, if we only gossip from our established set, there is no problem because we have already confirmed that these addresses work. So adding the result set to our Known Peers set should be enough.
+After receiving the result set, it was considered to conduct some sort of peer validation, such as confirming their contactability, in order to prevent the spread of incorrect addresses through gossip. However, if we only gossip from our established set, we won't have any problems because we've already confirmed that these addresses work. So simply adding the result set to our Known Peers collection should be enough.
 
 ### Node Configuration and Topology Changes
 
-As mentioned in [this section](#requesting-gossip-peers) a node is going to need a new set of flags both in its configuration file and its topology file. These flags will illustrate a node's willingness to participate in Gossip.
+As described in [this section](#requesting-gossip-peers), a node's configuration files will require a new set of flags. These flags indicate a node's desire to participate in Gossip.
 
 The 2 edge cases of a node type are: Block Producer and Wallet - the normal case being a Relay node, these are each node type view on gossip:
 
@@ -235,7 +235,7 @@ With these use cases in mind a new flag in the node configuration file should be
 - GossipPublic - Gossip is enabled and my address is public (i.e. other nodes will forward its address)
 - GossipPrivate - Gossip is enabled but my address is private (i.e. other nodes won't forward its address)
 
-There's also the use case where when a node specifies its topology file it does want to participate in Gossip but doesn't want to gossip about a particular configured peer. For this purpose there's already the `advertise` flag that can indicate whether this address should be gossiped about or not.
+Another use case is when a node indicates in its topology file that it wants to engage in gossip but does not want to gossip about a specific configured peer. There is already a "advertise" flag available for this purpose, which can let you know whether or not it is appropriate to share any information about this address.
 
 ## Notes
 
