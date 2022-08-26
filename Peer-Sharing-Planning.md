@@ -11,9 +11,9 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
   * [Things to consider](#things-to-consider)
   * [Discussion](#discussion)
   * [Things that are somewhat decided & technicalities](#things-that-are-somewhat-decided---technicalities)
-    + [Requesting Gossip Peers](#requesting-gossip-peers)
-    + [Replying with Gossip Peers](#replying-with-gossip-peers)
-    + [Receiving and handling the gossip peer response set](#receiving-and-handling-the-gossip-peer-response-set)
+    + [Asking for Peers](#asking-for-peers)
+    + [Sharing Peers](#sharing-peers)
+    + [Receiving and handling the shared peer response set](#receiving-and-handling-the-shared-peer-response-set)
     + [Node Configuration and Topology Changes](#node-configuration-and-topology-changes)
   * [Notes](#notes)
 
@@ -39,15 +39,16 @@ address of node B in order to initiate the connection. There are three possible 
 
 1. By manual configuration (local, public roots);
 2. By extracting relay addresses recorded on the blockchain (ledger peers);
-3. By obtaining addresses from other nodes at runtime (gossip).
+3. By obtaining addresses from other nodes at runtime (peer sharing).
 
-These three approaches are already in use, but because the design of gossip was focused on
-achieving the desired number of gossip peers, it was ultimately simplified on the
-justification that the node would already receive a good representation of gossip peers
-from, say, asking ledger peers. As a result, gossip is now only utilized as a placeholder
-and is not used. Given this, this document aims to outline a strategy for improving and
-refining gossip in a way that enables lowering the stress on SPOs and allowing non-ledger
-nodes to participate in the network, further enhancing its capacity and scalability.
+These three approaches are already in use, but because the design of Peer Sharing was
+focused on achieving the desired number of Known Peers, it was ultimately simplified on
+the justification that the node would already receive a good representation of shared
+peers from, say, asking ledger peers. As a result, Peer Sharing is now only utilized as a
+placeholder and is not used. Given this, this document aims to outline a strategy for
+improving and refining Peer Sharing in a way that enables lowering the stress on SPOs and
+allowing non-ledger nodes to participate in the network, further enhancing its capacity
+and scalability.
 
 ## Context
 
@@ -64,7 +65,7 @@ less expensive than confirming blocks obtained from upstream peers. We can boost
 capacity and lighten the pressure on the SPOs by permitting automated connections between
 SPO relays and allowing non-stake-holding nodes to take part in block forwarding.
 
-Gossip will help improve information flow between nodes, lowering (and eventually
+Peer Sharing will help improve information flow between nodes, lowering (and eventually
 eliminating) the network's dependency on the federated nodes and allowing the Cardano
 network to become completely decentralized.
 
@@ -121,21 +122,17 @@ however more relevant details will be added in this section as needed.
 
 ## Goal and Caveats
 
-The ultimate goal is to create a Gossip protocol that nodes can use to learn about more
-peers in the network. These peers, ideally should not be ledger peers, since we want the
-network to benefit from this. This protocol should also not attempt to tackle the more
-general gossip problem that one might be familiar with in distributed systems literature
-because we it will not need to broadcast crucial information or make any specific
-resilience or consistency arguments. It would be more accurate to refer to it as a
-_Topology Finder_ protocol because its goal is to share or receive the address of any
+The ultimate goal is to create a Peer Sharing protocol that nodes can use to learn about
+more peers in the network - the main objective is to share or receive the address of any
 downstream peer that declares its willingness to relay blocks, enabling other nodes to
 learn about any further nodes in the network topology that may not have been manually
-configured (or ledger registered) nodes. Saying this, gossip won't really about
+configured (or ledger registered) nodes. These peers, ideally should not be ledger peers,
+since we want the network to benefit from this. Saying this, Peer Sharing won't really about
 disseminating information in a broadcast fashion, but more in a point-to-point manner,
-picking carefully which set of peers to gossip from/to.
+picking carefully which set of peers to share/ask.
 
-One disadvantage of gossip is that it is relatively easy for an attacker to eclipse a node
-by feeding it addresses of only other nodes in the attacker’s clique. Creating a Gossip
+One disadvantage of Peer Sharing is that it is relatively easy for an attacker to eclipse a node
+by feeding it addresses of only other nodes in the attacker’s clique. Creating a Peer Sharing
 protocol that prevents this is a currently unsolved problem, and in any case would seem to
 require participating nodes to have unforgeable identities, which Cardano lacks. The plan
 regarding Eclipse Evasion is going to be detailed in a different document.
@@ -144,102 +141,102 @@ regarding Eclipse Evasion is going to be detailed in a different document.
 
 ## Things to consider
 
-- How to Gossip?
+- How to Share Peers?
   - Design MiniProtocol state machine
   - Design MiniProtocol implementation
   - More ?
 
-- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
-  - Is Gossiping only with upstream peers sufficient?
-  - Should we gossip with Cold peers?
-  - Should we gossip what Established peers?
+- [Who do we ask peers from](https://github.com/input-output-hk/ouroboros-network/issues/3957)
+  - Is asking only upstream peers sufficient?
+  - Should we ask Cold peers?
+  - Should we ask Established peers?
   - More ?
 
 - [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
-  - How to identity peers to gossip about?
+  - How to identity peers to share?
     - Should we verify they are/were contactable/online?
     - Should we know about the peer's server hard limit?
   - Should they be picked at random?
   - Should we let others know about adversarial nodes too?
   - More ?
 
-- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
-  - Should we have targets for Gossip Peers
-  - In what context does it make sense to gossip (i.e. while bootstrapping, syncing, caught up, all the time)?
-  - Should any type of node not Gossip (BP, Relay, Wallet, etc..)?
-  - Should we churn gossip peers?
-  - Should we have a target for hot Gossip peers?
+- [Node handling of shared information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
+  - Should we have targets for shared Peers
+  - In what context does it make sense to perform Peer Sharing (i.e. while bootstrapping, syncing, caught up, all the time)?
+  - Should any type of node not perform Peer Sharing (BP, Relay, Wallet, etc..)?
+  - Should we churn shared peers?
+  - Should we have a target for hot shared peers?
   - More ?
 
-In essence there are 3 phases to Gossip:
+In essence there are 3 phases to Peer Sharing:
 
-1. Requesting gossip peers
-2. Replying with gossip peers
-3. Receiving and handling the gossip peer response set
+1. Asking peers
+2. Sharing peers
+3. Receiving and handling the shared peer response set
 
 ## Discussion
 
-The ideal method appears to be to create a unique GitHub issue for each question, so people can discuss it and further develop the strategy in a transparent, open-source manner. This Wiki page should be updated with a brief explanation of what was discussed/decided in each topic. With that in mind, below are the issues that the networking team will need to resolve in order to implement Gossip: 
+The ideal method appears to be to create a unique GitHub issue for each question, so people can discuss it and further develop the strategy in a transparent, open-source manner. This Wiki page should be updated with a brief explanation of what was discussed/decided in each topic. With that in mind, below are the issues that the networking team will need to resolve in order to implement Peer Sharing:
 
-- [Set out the arguments that support the thesis that the appropriate preconditions are understood and in place so that Gossip can work](https://github.com/input-output-hk/ouroboros-network/issues/3956)
-- [Who do we make gossip request to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
+- [Set out the arguments that support the thesis that the appropriate preconditions are understood and in place so that Peer Sharing can work](https://github.com/input-output-hk/ouroboros-network/issues/3956)
+- [Who do we ask peers from](https://github.com/input-output-hk/ouroboros-network/issues/3957)
 - [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
-- [Node handling of gossiped information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
+- [Node handling of shared information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
 
 ## Things that are somewhat decided & technicalities
 
-For now Gossip is being idealized as a Request-Response type of protocol, that will aid the node obtaining more known peers (cold in particular).
+For now Peer Sharing is being idealized as a Request-Response type of protocol, that will aid the node obtaining more known peers (cold in particular).
 
-### Requesting Gossip Peers
+### Asking Peers
 
-The initial stage of the gossip protocol. The Peer Selection Governor should determine when a node should do Gossip. Currently, the Peer Selection Governor's legacy gossip mechanism will consider the target number of Known Peers and some rate limit of gossip requests variable to decide when to do gossip. We can reuse this, however there may be additional conditions, such as:
+The initial stage of the Peer Sharing protocol. The Peer Selection Governor should determine when a node should perform Peer Sharing. Currently, the Peer Selection Governor's legacy sharing mechanism will consider the target number of Known Peers and some rate limit of share requests variable to decide when to ask for peers. We can reuse this, however there may be additional conditions, such as:
 
-- Is Gossip enabled?
+- Is Peer Sharing enabled?
 - Are we in Bulk-Sync?
 
-The next step is to choose which peers to perform gossip with since the Peer Selection Governor already provides a method for choosing how many peers to perform gossip with (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make gossip requests, we need to know which peers are available. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
+The next step is to choose which peers to ask peers from since the Peer Selection Governor already provides a method for choosing how many peers to ask (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make share requests, we need to know which peers are available. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
 
-We decide which peers are available to gossip with based on their gossip willingness information. Only established peers should be chosen to gossip with (i.e. start a request-response protocol), as their valency is sufficiently high (if, in the future, we decide that we do need to gossip with cold peers, we can make them 'warm' anyway).
+We decide which peers are available to ask based on their willingness information. Only established peers should be asked (i.e. start a request-response protocol), as their valency is sufficiently high (if, in the future, we decide that we do need ask cold peers, we can make them 'warm' anyway).
 
-With this resolved, all that remains is to select a random set of peers from the established to-gossip set, and a Gossip request will be sent to all of the selected peers. It should be noted that the present legacy gossip mechanism will utilise the target number of Known Peers to decide when to execute gossip; ideally, it will ask for enough peers to make the node meet this target, therefore we should divide the number of peers requested by the number of to-gossip peers sampled.
+With this resolved, all that remains is to select a random set of peers from the established to-ask set, and a share request will be sent to all of the selected peers. It should be noted that the present legacy sharing mechanism will utilise the target number of Known Peers to decide when to ask for peers; ideally, it will ask for enough peers to make the node meet this target, therefore we should divide the number of peers requested by the number of to-ask peers sampled.
 
 It should be noted that the protocol should establish a global maximum number of peers that can be requested on the client side, so that we can protect ourselves against malicious nodes that try to OOM nodes by responding with GB worth of peers. This limit should most likely be determined by the target value.
 
-### Replying with Gossip Peers
+### Sharing Peers
 
-The Gossip protocol's replying side merely requires us to choose which peers to send to the requesting side. The request includes an upper limit on the maximum number of peers requested by the node. We don't need to know if we've recently answered to this peer because gossip requests should have a reasonable retry delay for each peer.
+The Peer Sharing protocol's replying side merely requires us to choose which peers to send to the requesting side. The request includes an upper limit on the maximum number of peers requested by the node. We don't need to know if we've recently answered to this peer because share requests should have a reasonable retry delay for each peer.
 
-The only relevant restriction is that peers who are known-to-be-ledger peers and those who have explicitly stated they do not wish to participate in gossip via configuration files or handshakes should not be included in the gossip-about set. This implies that the node must keep track of which peers are ledger peers and that root peers must be properly configured with private gossip-willingness flags in order to prevent the possibility of disclosing sensitive information about their ledger peers. The gossip-about set should be picked at random.
+The only relevant restriction is that peers who are known-to-be-ledger peers and those who have explicitly stated they do not wish to participate in Peer Sharing via configuration files or handshakes should not be included in the sharing set. This implies that the node must keep track of which peers are ledger peers and that root peers must be properly configured with private sharing-willingness flags in order to prevent the possibility of disclosing sensitive information about their ledger peers. The sharing set should be picked at random.
 
-Having a TTL both for to-gossip peers and gossip-result peers could be a good idea; to-gossip TTL would serve the purpose to attempt to refresh information about a peer's willingness to participate in gossip and gossip-result peers TTL would serve to either garbage-collect old gossip peers or retry verifying them. However, since we already churn 20% of each targets every hour, this current churning mechanism might be sufficient.
+Having a TTL both for to-ask peers and to-share peers could be a good idea; to-ask TTL would serve the purpose to attempt to refresh information about a peer's willingness to participate in Peer Sharing and shared peers TTL would serve to either garbage-collect old shared peers or retry verifying them. However, since we already churn 20% of each targets every hour, this current churning mechanism might be sufficient.
 
 It should be noted that there will be a limit to how large a response can be, thus the server must not provide more data than that. So, even if the client requests 100000 addresses, the client will only receive, say, 50. (if only that many addresses will fit into the limit).
 
-### Receiving and handling the gossip peer response set
+### Receiving and handling the shared peer response set
 
-After receiving the result set, it was considered to conduct some sort of peer validation, such as confirming their contactability, in order to prevent the spread of incorrect addresses through gossip. However, if we only gossip from our established set, we won't have any problems because we've already confirmed that these addresses work. So simply adding the result set to our Known Peers collection should be enough.
+After receiving the result set, it was considered to conduct some sort of peer validation, such as confirming their contactability, in order to prevent the spread of incorrect addresses through Peer Sharing. However, if we only ask our established set, we won't have any problems because we've already confirmed that these addresses work. So simply adding the result set to our Known Peers collection should be enough.
 
 ### Node Configuration and Topology Changes
 
-As described in [this section](#requesting-gossip-peers), a node's configuration files will require a new set of flags. These flags indicate a node's desire to participate in Gossip.
+As described in [this section](#asking-for-peers), a node's configuration files will require a new set of flags. These flags indicate a node's desire to participate in Peer Sharing.
 
-The 2 edge cases of a node type are: Block Producer and Wallet - the normal case being a Relay node, these are each node type view on gossip:
+The 2 edge cases of a node type are: Block Producer and Wallet - the normal case being a Relay node, these are each node type view on Peer Sharing:
 
-- Relay nodes should have no problem participating gossip and its address being forwarded to other nodes;
-- Block Producers should not be known (that's why they should always be behind relays), so they can't participate in gossip;
-- Wallet addresses are not very useful for Relays but it is useful for Wallets to participate on the network and know more addresses, hence they should participate on gossip but their address should be private.
+- Relay nodes should have no problem participating in Peer Sharing and its address being forwarded to other nodes;
+- Block Producers should not be known (that's why they should always be behind relays), so they can't participate in Peer Sharing;
+- Wallet addresses are not very useful for Relays but it is useful for Wallets to participate on the network and know more addresses, hence they should participate on Peer Sharing but their address should be private.
 
 With these use cases in mind a new flag in the node configuration file should be added, allowing the user to specify the following options:
 
-- NoGossip - Gossip is disabled globally
-- GossipPublic - Gossip is enabled and my address is public (i.e. other nodes will forward its address)
-- GossipPrivate - Gossip is enabled but my address is private (i.e. other nodes won't forward its address)
+- NoPeerSharing - Peer Sharing is disabled globally
+- PeerSharingPublic - Peer Sharing is enabled and my address is public (i.e. other nodes will forward its address)
+- PeerSharingPrivate - Peer Sharing is enabled but my address is private (i.e. other nodes won't forward its address)
 
-Another use case is when a node indicates in its topology file that it wants to engage in gossip but does not want to gossip about a specific configured peer. There is already a "advertise" flag available for this purpose, which can let you know whether or not it is appropriate to share any information about this address.
+Another use case is when a node indicates in its topology file that it wants to engage in Peer Sharing but does not want to share about a specific configured peer. There is already a "advertise" flag available for this purpose, which can let you know whether or not it is appropriate to share any information about this address.
 
 ## Notes
 
-- Network Design PDF should be updated (page 26), it mentions our design is to augment
+- Network Design PDF should be updated (page 26), it uses the wrong name, it mentions our design is to augment
   random gossip with two layers of control loop to address eclipse attacks and too many long
   hops;
   - Describes random gossip as after bootstrapping phase, randomly selecting peers from
