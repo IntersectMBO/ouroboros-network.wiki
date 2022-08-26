@@ -11,10 +11,11 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
   * [Things to consider](#things-to-consider)
   * [Discussion](#discussion)
   * [Things that are somewhat decided & technicalities](#things-that-are-somewhat-decided---technicalities)
-    + [Asking for Peers](#asking-for-peers)
+    + [Asking Peers](#asking-peers)
     + [Sharing Peers](#sharing-peers)
     + [Receiving and handling the shared peer response set](#receiving-and-handling-the-shared-peer-response-set)
     + [Node Configuration and Topology Changes](#node-configuration-and-topology-changes)
+  * [Second Iteration](#second-iteration)
   * [Notes](#notes)
 
 # Introduction
@@ -146,13 +147,13 @@ regarding Eclipse Evasion is going to be detailed in a different document.
   - Design MiniProtocol implementation
   - More ?
 
-- [Who do we ask peers from](https://github.com/input-output-hk/ouroboros-network/issues/3957)
+- [Which peers do we ask to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
   - Is asking only upstream peers sufficient?
   - Should we ask Cold peers?
   - Should we ask Established peers?
   - More ?
 
-- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
+- [How is the reply to a share request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
   - How to identity peers to share?
     - Should we verify they are/were contactable/online?
     - Should we know about the peer's server hard limit?
@@ -170,8 +171,8 @@ regarding Eclipse Evasion is going to be detailed in a different document.
 
 In essence there are 3 phases to Peer Sharing:
 
-1. Asking peers
-2. Sharing peers
+1. Asking (requesting) peers
+2. Sharing (replying) peers
 3. Receiving and handling the shared peer response set
 
 ## Discussion
@@ -179,24 +180,28 @@ In essence there are 3 phases to Peer Sharing:
 The ideal method appears to be to create a unique GitHub issue for each question, so people can discuss it and further develop the strategy in a transparent, open-source manner. This Wiki page should be updated with a brief explanation of what was discussed/decided in each topic. With that in mind, below are the issues that the networking team will need to resolve in order to implement Peer Sharing:
 
 - [Set out the arguments that support the thesis that the appropriate preconditions are understood and in place so that Peer Sharing can work](https://github.com/input-output-hk/ouroboros-network/issues/3956)
-- [Who do we ask peers from](https://github.com/input-output-hk/ouroboros-network/issues/3957)
-- [How is the reply to a request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
+- [Which peers do we ask to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
+- [How is the reply to a share request calculated](https://github.com/input-output-hk/ouroboros-network/issues/3958)
 - [Node handling of shared information](https://github.com/input-output-hk/ouroboros-network/issues/3959)
 
 ## Things that are somewhat decided & technicalities
 
-For now Peer Sharing is being idealized as a Request-Response type of protocol, that will aid the node obtaining more known peers (cold in particular).
+For now Peer Sharing is being idealized as a Request-Response type of protocol, that will aid the node obtaining more known peers.
 
 ### Asking Peers
 
-The initial stage of the Peer Sharing protocol. The Peer Selection Governor should determine when a node should perform Peer Sharing. Currently, the Peer Selection Governor's legacy sharing mechanism will consider the target number of Known Peers and some rate limit of share requests variable to decide when to ask for peers. We can reuse this, however there may be additional conditions, such as:
+The initial stage of the Peer Sharing protocol. The Peer Selection Governor should
+determine when a node should perform Peer Sharing. Currently, the Peer Selection
+Governor's legacy sharing mechanism will consider the target number of Known Peers and
+some rate limit of share requests variable to decide when to ask for peers. We can reuse
+this, however there may be additional conditions, such as:
 
 - Is Peer Sharing enabled?
 - Are we in Bulk-Sync?
 
-The next step is to choose which peers to ask peers from since the Peer Selection Governor already provides a method for choosing how many peers to ask (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make share requests, we need to know which peers are available. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
+The next step is to choose which peers to ask to since the Peer Selection Governor already provides a method for deciding how many peers to need fetching (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make share requests, we need to know which peers are available. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
 
-We decide which peers are available to ask based on their willingness information. Only established peers should be asked (i.e. start a request-response protocol), as their valency is sufficiently high (if, in the future, we decide that we do need ask cold peers, we can make them 'warm' anyway).
+We know which peers are available to ask based on their willingness information. Only established peers should be asked (i.e. start a request-response protocol), as their valency is sufficiently high (if, in the future, we decide that we do need ask cold peers, we can make them 'warm' anyway).
 
 With this resolved, all that remains is to select a random set of peers from the established to-ask set, and a share request will be sent to all of the selected peers. It should be noted that the present legacy sharing mechanism will utilise the target number of Known Peers to decide when to ask for peers; ideally, it will ask for enough peers to make the node meet this target, therefore we should divide the number of peers requested by the number of to-ask peers sampled.
 
@@ -204,21 +209,29 @@ It should be noted that the protocol should establish a global maximum number of
 
 ### Sharing Peers
 
-The Peer Sharing protocol's replying side merely requires us to choose which peers to send to the requesting side. The request includes an upper limit on the maximum number of peers requested by the node. We don't need to know if we've recently answered to this peer because share requests should have a reasonable retry delay for each peer.
+The replying side of the Peer Sharing protocol merely requires us to choose which peers to share with the requesting side. The request includes an upper limit on the maximum number of peers requested by the node. We don't need to know if we've recently answered to this peer because share requests should have a reasonable retry delay for each peer.
 
-The only relevant restriction is that peers who are known-to-be-ledger peers and those who have explicitly stated they do not wish to participate in Peer Sharing via configuration files or handshakes should not be included in the sharing set. This implies that the node must keep track of which peers are ledger peers and that root peers must be properly configured with private sharing-willingness flags in order to prevent the possibility of disclosing sensitive information about their ledger peers. The sharing set should be picked at random.
+We should only share peers that:
 
-Having a TTL both for to-ask peers and to-share peers could be a good idea; to-ask TTL would serve the purpose to attempt to refresh information about a peer's willingness to participate in Peer Sharing and shared peers TTL would serve to either garbage-collect old shared peers or retry verifying them. However, since we already churn 20% of each targets every hour, this current churning mechanism might be sufficient.
+- are not known-to-be-ledger peers;
+- have explicitly stated they do not wish to participate in Peer Sharing via configuration files or handshakes should not be included in the to-share set;
+- we managed to connect-to at some point.
+
+This implies that the node must keep track of which peers are ledger peers, that root peers must be properly configured with private sharing-willingness flags, in order to prevent the possibility of disclosing sensitive information about their ledger peers, and that we every time we have successfully establish a connection with a peer we tag it accordingly. The to-share set should be picked at random.
 
 It should be noted that there will be a limit to how large a response can be, thus the server must not provide more data than that. So, even if the client requests 100000 addresses, the client will only receive, say, 50. (if only that many addresses will fit into the limit).
 
 ### Receiving and handling the shared peer response set
 
-After receiving the result set, it was considered to conduct some sort of peer validation, such as confirming their contactability, in order to prevent the spread of incorrect addresses through Peer Sharing. However, if we only ask our established set, we won't have any problems because we've already confirmed that these addresses work. So simply adding the result set to our Known Peers collection should be enough.
+After receiving the result set, it was considered to conduct some sort of peer validation, such as confirming the addresses are indeed contactable, in order to prevent the spread of incorrect addresses through Peer Sharing. Saying this, we are aware that there are a certain adversarial behaviors that could potentially take advantage of the Peer Sharing protocol. For now the design was followed the simplest approach, since it does not have any critical performance objectives and rates for convergence/divergence can be very slow, further more we already have mechanisms to slow down the impact of such adversarial behavior in our P2P stack. There are of course other ideas such as:
+
+- Keep track of who informed us about which peer, and if we see that peer gave us bad addresses, further extend the timeout period before we may ask that peer for more addresses;
+
+However we deemed this not being worth to implement in the first iteration.
 
 ### Node Configuration and Topology Changes
 
-As described in [this section](#asking-for-peers), a node's configuration files will require a new set of flags. These flags indicate a node's desire to participate in Peer Sharing.
+As described in [this section](#asking-peers), a node's configuration files will require a new set of flags. These flags indicate a node's desire to participate in Peer Sharing.
 
 The 2 edge cases of a node type are: Block Producer and Wallet - the normal case being a Relay node, these are each node type view on Peer Sharing:
 
@@ -233,6 +246,12 @@ With these use cases in mind a new flag in the node configuration file should be
 - PeerSharingPrivate - Peer Sharing is enabled but my address is private (i.e. other nodes won't forward its address)
 
 Another use case is when a node indicates in its topology file that it wants to engage in Peer Sharing but does not want to share about a specific configured peer. There is already a "advertise" flag available for this purpose, which can let you know whether or not it is appropriate to share any information about this address.
+
+## Second Iteration
+
+One of the topics that was also discussed for necessary future work was caching known
+peers so that a node can recover more rapidly across reboots/failures. For this a node
+could serialize its Known Set to disk so it could be reinitialised as soon as it starts.
 
 ## Notes
 
