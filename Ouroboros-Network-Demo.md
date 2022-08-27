@@ -11,32 +11,32 @@ The `Ouroboros-Network` demo application can show case a few milestones of the `
 
 Run pingpong demo server
 ```
-cabal new-run ouroboros-network:demo-chain-sync -- pingpong server
+cabal new-run ouroboros-network-framework:demo-ping-pong -- pingpong server
 ```
 
 In another terminal you can run a client which will send ping messages to the server with
 ```
-cabal new-run ouroboros-network:demo-chain-sync -- pingpong client
+cabal new-run ouroboros-network-framework:demo-ping-pong -- pingpong client
 ```
 
 In both terminals you will see
 ```
-Send MsgPing
-Recv MsgPong
-Send MsgPing
-Recv MsgPong
-Send MsgPing
-Recv MsgPong
-Send MsgPing
-Recv MsgPong
-Send MsgPing
-Recv MsgPong
-Send MsgDone
+Send (ClientAgency TokIdle,MsgPing)
+Recv (ServerAgency TokBusy,MsgPong)
+Send (ClientAgency TokIdle,MsgPing)
+Recv (ServerAgency TokBusy,MsgPong)
+Send (ClientAgency TokIdle,MsgPing)
+Recv (ServerAgency TokBusy,MsgPong)
+Send (ClientAgency TokIdle,MsgPing)
+Recv (ServerAgency TokBusy,MsgPong)
+Send (ClientAgency TokIdle,MsgPing)
+Recv (ServerAgency TokBusy,MsgPong)
+Send (ClientAgency TokIdle,MsgDone)
 ```
 
 You can also run a pipelined pingpong client:
 ```
-cabal new-run ouroboros-network:demo-chain-sync -- pingpong client-pipelined
+cabal new-run ouroboros-network-framework:demo-ping-pong -- pingpong client-pipelined
 ```
 
 This time you the `MsgPing` messages will be sent without waiting for responses
@@ -44,17 +44,17 @@ This time you the `MsgPing` messages will be sent without waiting for responses
 wiki):
 
 ```
-Send MsgPing
-Send MsgPing
-Send MsgPing
-Send MsgPing
-Send MsgPing
-Recv MsgPong
-Recv MsgPong
-Recv MsgPong
-Recv MsgPong
-Recv MsgPong
-Send MsgDone
+Send (ClientAgency TokIdle,MsgPing)
+Send (ClientAgency TokIdle,MsgPing)
+Send (ClientAgency TokIdle,MsgPing)
+Send (ClientAgency TokIdle,MsgPing)
+Send (ClientAgency TokIdle,MsgPing)
+Recv (ServerAgency TokBusy,MsgPong)
+Recv (ServerAgency TokBusy,MsgPong)
+Recv (ServerAgency TokBusy,MsgPong)
+Recv (ServerAgency TokBusy,MsgPong)
+Recv (ServerAgency TokBusy,MsgPong)
+Send (ClientAgency TokIdle,MsgDone)
 ```
 
 # PingPong2 Demo
@@ -62,38 +62,38 @@ This will multiplex two ping pong protocols through a single unix socket.
 
 You can run the server with
 ```
-cabal new-run ouroboros-network:demo-chain-sync -- pingpong2 server
+cabal new-run ouroboros-network-framework:demo-ping-pong -- pingpong2 server
 ```
 
 and a client with
 ```
-cabal new-run ouroboros-network:demo-chain-sync -- pingpong2 client
+cabal new-run ouroboros-network-framework:demo-ping-pong -- pingpong2 client
 ```
 
 The output from the client will be something like:
 ```
-(1,Send MsgPing)
-(2,Send MsgPing)
-(1,Recv MsgPong)
-(1,Send MsgPing)
-(2,Recv MsgPong)
-(2,Send MsgPing)
-(1,Recv MsgPong)
-(1,Send MsgPing)
-(2,Recv MsgPong)
-(2,Send MsgPing)
-(1,Recv MsgPong)
-(1,Send MsgPing)
-(2,Recv MsgPong)
-(2,Send MsgPing)
-(1,Recv MsgPong)
-(1,Send MsgPing)
-(2,Recv MsgPong)
-(2,Send MsgPing)
-(1,Recv MsgPong)
-(1,Send MsgDone)
-(2,Recv MsgPong)
-(2,Send MsgDone)
+(1,Send (ClientAgency TokIdle,MsgPing))
+(2,Send (ClientAgency TokIdle,MsgPing))
+(1,Recv (ServerAgency TokBusy,MsgPong))
+(1,Send (ClientAgency TokIdle,MsgPing))
+(2,Recv (ServerAgency TokBusy,MsgPong))
+(2,Send (ClientAgency TokIdle,MsgPing))
+(1,Recv (ServerAgency TokBusy,MsgPong))
+(1,Send (ClientAgency TokIdle,MsgPing))
+(2,Recv (ServerAgency TokBusy,MsgPong))
+(2,Send (ClientAgency TokIdle,MsgPing))
+(1,Recv (ServerAgency TokBusy,MsgPong))
+(1,Send (ClientAgency TokIdle,MsgPing))
+(2,Recv (ServerAgency TokBusy,MsgPong))
+(2,Send (ClientAgency TokIdle,MsgPing))
+(1,Recv (ServerAgency TokBusy,MsgPong))
+(1,Send (ClientAgency TokIdle,MsgPing))
+(2,Recv (ServerAgency TokBusy,MsgPong))
+(2,Send (ClientAgency TokIdle,MsgPing))
+(1,Recv (ServerAgency TokBusy,MsgPong))
+(1,Send (ClientAgency TokIdle,MsgDone))
+(2,Recv (ServerAgency TokBusy,MsgPong))
+(2,Send (ClientAgency TokIdle,MsgDone))
 ```
 
 There are two client-server pairs communicating, each pair is indicated by `1` or `2`. 
