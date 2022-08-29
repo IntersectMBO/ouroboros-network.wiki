@@ -56,15 +56,11 @@ SPO-run relay nodes. Although this connectivity is not automated, it allows for 
 exchange of block and transaction information without the need of federated nodes.
 
 If only major stakeholder nodes (whose numbers are limited by economic incentives) can be
-upstream peers, the network's scalability is limited. There is still a limit to how many
+upstream peers, the network's scalability could constrained. There is clearly a limit to how many
 downstream peers any relay can handle, even though serving blocks to downstream peers is
-less expensive than confirming blocks obtained from upstream peers. We can boost network
-capacity and lighten the pressure on the SPOs by permitting automated connections between
+substantially less expensive than confirming blocks obtained from upstream peers. Network
+capacity can be boosted and the load lighten on SPO's relays by permitting automated connections between
 SPO relays and allowing non-stake-holding nodes to take part in block forwarding.
-
-Peer Sharing will help improve information flow between nodes, lowering (and eventually
-eliminating) the network's dependency on the federated nodes and allowing the Cardano
-network to become completely decentralized.
 
 ## Current Situation
 
