@@ -70,15 +70,15 @@ These components collaborate to control each node's outbound and inbound connect
 ensuring optimal network and safety properties, resource utilization, and efficiency.
 
 The Peer Selection Governor (P2P Governor), which is also connected with the Connection
-Manager, handles the automatic establishment of connections between peers, as well as
-monitoring and running mini-protocols as needed. It is in charge of peer connection
-management; it determines which peers are useful for connecting and which should be
-promoted or demoted. The primary goal of the P2P governor is to ensure the target number
-of cold, warm, and hot peers, building and maintaining a connectivity map of the entire
-network.
+Manager, handles the automatic establishment of connections to peers, as well as
+monitoring and running mini-protocols as needed. It is in charge of outbound peer connection
+management; it determines which peers are useful for connecting to and which should be
+promoted or demoted. The primary goal of the P2P governor is to manage _outbound_ connections, 
+ensuring that the target number of cold, warm, and hot peers is met. 
+Thus, building and maintaining a globally connected topology.
 
-Cold peers are known but have no established connection; Warm peers have a bearer
-connection but are solely used for network measurements and not for any application level
+Cold peers are known but have no active outbound connection; Warm peers have an active
+connection (bearer) but are solely used for network measurements and not for any application level
 consensus protocol; and Hot peers are actively used for application level consensus
 protocols. These sets of peers also satisfy some other implicit purposes, such as warm
 peers serving as a churn set for hot peers, allowing potentially better warm peers to take
@@ -97,17 +97,15 @@ making sure the node can make progress towards an optimum configuration as well 
 safeguard the node against adversarial behavior.
 
 As mentioned in the first section, currently, there are two ways a node can learn about
-other peers. When a node starts, it will look into its topology file for what it is called
-_root peers_, i.e. either public peers, coming from honest sources like IOHK relays or
-local peers, coming from private ip/domain addresses that one might happen to know about.
-The node will use only these manually configured source of peers unless it is also
-specified it should get peers from the ledger as well. Then the P2P Governor will try to
-make progress to reach the targets for each given set, which means it will try to fetch
-more Known peers or promote a given Cold peer to Warm, if it can't it will try again after
-some delay. There also exists a rate limiter on the Server side that limits the number of
-inbound connections a node can receive, this hard limit allow us to control the number of
-file descriptors being used, hence bounding the resource usage on the inbound side
-protecting from denial of service attacks.
+other peers. When a node starts, it will look into the topology file referenced from the local configuration for 
+_root peers_, i.e. either public peers, coming from high veracity sources like IOHK relays or
+local peers which represent peers of specific significance for this node.
+The existing default is that the node will only use these manually configured source of peers. 
+Alternatively it can be configured to get peers from the ledger as well. 
+
+The P2P Governor will try to maintain the target numbers for each given set, which means it will try to: fetch
+more Known peers; promote a given Cold peer to Warm, if it can't fulfill its targets it will retry after
+some delay.
 
 More details can be found in the [Shelley Network
 Design](https://hydra.iohk.io/build/16953244/download/2/network-spec.pdf) document,
