@@ -113,7 +113,11 @@ however more relevant details will be added in this section as needed.
 
 ## Goal and Caveats
 
-The ultimate goal is to create a Peer Sharing protocol that nodes can use to learn about
+The aim of the Peer Sharing protocol is to facilitate the discovery of potential peers within the overall Cardano network. There is a requesting side and replying side to this process. The requesting side communicates with its Established Peers, requesting a number of addresses from the remote peer's Known Peers set. New addresses are added to the local Known Peer Set (specifically as Cold Peers). On the replying side a peer responds to a request by supplying addresses from its Known Peer set, to which it has previously established a successful connection.
+
+---
+
+create a Peer Sharing protocol that nodes can use to learn about
 more peers in the network - the main objective is to share or receive the address of any
 downstream peer that declares its willingness to relay blocks, enabling other nodes to
 learn about any further nodes in the network topology that may not have been manually
