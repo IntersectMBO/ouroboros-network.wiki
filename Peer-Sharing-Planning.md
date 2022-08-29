@@ -22,34 +22,30 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
 
 Cardano nodes and the interactions between them are combined together within a networking
 layer, which distributes information about transactions and block creation among all
-active nodes. This is how the system carries out the Ouroboros protocol, specifically via
-diffusing, validating, adding new blocks to the chain, and verifying transactions. A
-distributed network of nodes must be resilient enough to cope with failures or capacity
-restrictions while minimizing communication delays.  In the [Shelly network design](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x8664-linux/latest/download/2), two separate sets of connections may be identified:
+active nodes. This is known as the diffusion layer. This is how the system carries out the Ouroboros family of protocols, specifically by
+diffusing, validating, adding new blocks to the chain, as well as verifying transactions. Any such network of nodes must be resilient enough to cope with connectivity and node failures, adapt to capacity restrictions while seeking to minimize communication delays. In the [Shelly network design](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x8664-linux/latest/download/2), two separate flavors of connections may be identified:
 
-- Upstream nodes provide blocks minted elsewhere in the network; Downstream nodes receive
-- blocks that are relayed from upstream nodes and those that are minted locally.
+- Upstream nodes provide blocks minted elsewhere in the network, by actively following the chain on those nodes; 
+- Downstream nodes receive blocks that are relayed from upstream nodes and those that are minted locally, by actively following the chain on this node.
 
-One reason for this distinction is the need to validate received blocks before forwarding
-them, which is a resource-intensive operation. The other reason is the large asymmetry
-between the number of block-producing and block-consuming nodes in the system.
+Note, nodes _pull_ information from other nodes typically by placing an outstanding request against the next piece of information. This ensures that the node has control over the amount of work it can be required to do at any one time.
 
-The overlay network is established iteratively by some node A requesting to become a
+It is deemed a protocol violation to forward invalid blocks. Therefore, there is a need to validate received blocks before forwarding
+them, which is a resource-intensive operation. All people following the chain need to have a copy of the produced blocks. Only Stake Pool Operators (SPOs) generate blocks. There is a large asymmetry between block producers (few thousand) and block consumers (hundred of thousands to millions).
+
+To meet both the scale and the timeliness of distribution, there needs to be a large fan-out in the direction of block producers to block consumers. It is envisioned that a typical node might have 10 to 20 upstream peers as well as 50 to a 100 downstream peers.
+
+The network topology is established iteratively by some node A requesting to become a
 downstream node for some other node B. This raises the question of how node A knows the
 address of node B in order to initiate the connection. There are three possible ways:
 
-1. By manual configuration (local, public roots);
-2. By extracting relay addresses recorded on the blockchain (ledger peers);
-3. By obtaining addresses from other nodes at runtime (peer sharing).
+1. By manual configuration, to ensure connectivity to designated nodes;
+2. By sampling from DNS names/addresses recorded on the blockchain;
+3. By sampling from addresses obtained from other nodes at runtime (peer sharing).
 
-These three approaches are already in use, but because the design of Peer Sharing was
-focused on achieving the desired number of Known Peers, it was ultimately simplified on
-the justification that the node would already receive a good representation of shared
-peers from, say, asking ledger peers. As a result, Peer Sharing is now only utilized as a
-placeholder and is not used. Given this, this document aims to outline a strategy for
-improving and refining Peer Sharing in a way that enables lowering the stress on SPOs and
-allowing non-ledger nodes to participate in the network, further enhancing its capacity
-and scalability.
+This document is about enhancing the above process, by replacing the existing peer sharing approach with a more scalable 
+lightweight solution. This approach when combined with [eclipse evasion]() provides for a scalable network while managing the operational
+command on SPO peers recorded in the blockchain.
 
 ## Context
 
