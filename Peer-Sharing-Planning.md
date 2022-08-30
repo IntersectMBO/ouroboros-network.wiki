@@ -240,9 +240,10 @@ Another use case is when a node indicates in its topology file that it wants to 
 
 ## Future Enhancement
 
-One of the topics that was also discussed for necessary future work was caching known
-peers so that a node can recover more rapidly across reboots/failures. For this a node
-could serialize its Known Set to disk so it could be reinitialised as soon as it starts.
+1. One of the topics that was also discussed for necessary future work was caching known
+   peers so that a node can recover more rapidly across reboots/failures. For this a node
+   could serialize its Known Set to disk so it could be reinitialised as soon as it starts.
+2. Record information about the effectiveness of Peer Sharing and associated analysis (service assurance)
 
 ## Notes
 
