@@ -7,7 +7,9 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
   * [Context](#context)
   * [Current Situation](#current-situation)
   * [Goal and Caveats](#goal-and-caveats)
-- [Plan](#plan)
+    + [Caveats associated with address sharing](#caveats-associated-with-address-sharing)
+    + [Caveats associated with operation](#caveats-associated-with-operation)
+- [Plan and High Level Design](#plan-and-high-level-design)
   * [Things to consider](#things-to-consider)
   * [Discussion](#discussion)
   * [Things that are somewhat decided & technicalities](#things-that-are-somewhat-decided---technicalities)
@@ -16,7 +18,8 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
     + [Receiving and handling the shared peer response set](#receiving-and-handling-the-shared-peer-response-set)
     + [Node Configuration and Topology Changes](#node-configuration-and-topology-changes)
   * [Future Enhancements](#future-enhancements)
-  * [Notes](#notes)
+- [Low Level Design](#low-level-design)
+- [Notes](#notes)
 
 # Introduction
 
@@ -126,7 +129,7 @@ The aim of the Peer Sharing protocol is to facilitate the discovery of potential
 This Peer Sharing process is design to work in conjunction with Ledger Peers from the chain. There is no assumption that the Peer Sharing process provides a robust defense against sibyl/eclipse attacks. Resistance to such attacks is derived from a connection to Ledger Peers. Consequently the P2P Governor will have a target number of Ledger Peers to maintain contact with. The plan
 regarding Eclipse Evasion is going to be detailed in the Eclipse Evasion documented that was referenced above.
 
-# Plan
+# Plan and High Level Design
 
 ## Things to consider
 
@@ -245,7 +248,9 @@ Another use case is when a node indicates in its topology file that it wants to 
    could serialize its Known Set to disk so it could be reinitialised as soon as it starts.
 2. Record information about the effectiveness of Peer Sharing and associated analysis (service assurance)
 
-## Notes
+# Low Level Design
+
+# Notes
 
 - Network Design PDF should be updated (page 26), it uses the wrong name, it mentions our design is to augment
   random gossip with two layers of control loop to address eclipse attacks and too many long
