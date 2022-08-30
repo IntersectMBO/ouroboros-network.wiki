@@ -130,10 +130,13 @@ regarding Eclipse Evasion is going to be detailed in the Eclipse Evasion documen
 
 ## Things to consider
 
-- How to Share Peers?
+- How to integrate the Peer Sharing into the Governor operation?
+  - Use the existing Peer Selection Governor or have separate structure
   - Design MiniProtocol state machine
+    - Is simple Request-Reply enough
   - Design MiniProtocol implementation
-  - More ?
+    - Should request triggered by the Peer Selection Governor if not how?
+    - How should responses be filtered?
 
 - [Which peers do we ask to](https://github.com/input-output-hk/ouroboros-network/issues/3957)
   - Is asking only upstream peers sufficient?
