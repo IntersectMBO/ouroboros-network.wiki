@@ -15,7 +15,7 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
     + [Sharing Peers](#sharing-peers)
     + [Receiving and handling the shared peer response set](#receiving-and-handling-the-shared-peer-response-set)
     + [Node Configuration and Topology Changes](#node-configuration-and-topology-changes)
-  * [Second Iteration](#second-iteration)
+  * [Future Enhancements](#future-enhancements)
   * [Notes](#notes)
 
 # Introduction
@@ -238,7 +238,7 @@ With these use cases in mind a new flag in the node configuration file should be
 
 Another use case is when a node indicates in its topology file that it wants to engage in Peer Sharing but does not want to share about a specific configured peer. There is already a "advertise" flag available for this purpose, which can let you know whether or not it is appropriate to share any information about this address.
 
-## Future Enhancement
+## Future Enhancements
 
 1. One of the topics that was also discussed for necessary future work was caching known
    peers so that a node can recover more rapidly across reboots/failures. For this a node
