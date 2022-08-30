@@ -115,22 +115,16 @@ however more relevant details will be added in this section as needed.
 
 The aim of the Peer Sharing protocol is to facilitate the discovery of potential peers within the overall Cardano network. There is a requesting side and replying side to this process. The requesting side communicates with its Established Peers, requesting a number of addresses from the remote peer's Known Peers set. New addresses are added to the local Known Peer Set (specifically as Cold Peers). On the replying side a peer responds to a request by supplying addresses from its Known Peer set, to which it has previously established a successful connection.
 
----
+### Caveats associated with address sharing
 
-create a Peer Sharing protocol that nodes can use to learn about
-more peers in the network - the main objective is to share or receive the address of any
-downstream peer that declares its willingness to relay blocks, enabling other nodes to
-learn about any further nodes in the network topology that may not have been manually
-configured (or ledger registered) nodes. These peers, ideally should not be ledger peers,
-since we want the network to benefit from this. Saying this, Peer Sharing won't really about
-disseminating information in a broadcast fashion, but more in a point-to-point manner,
-picking carefully which set of peers to share/ask.
+1. A peer has to be willing to share (as indicated in handshake)
+2. Manually configured addresses can be optionally shared (as recorded in configuration files)
+3. Learnt addresses that are obviously from ledger peers will not be shared (i.e. as derived from the chain)
 
-One disadvantage of Peer Sharing is that it is relatively easy for an attacker to eclipse a node
-by feeding it addresses of only other nodes in the attacker’s clique. Creating a Peer Sharing
-protocol that prevents this is a currently unsolved problem, and in any case would seem to
-require participating nodes to have unforgeable identities, which Cardano lacks. The plan
-regarding Eclipse Evasion is going to be detailed in a different document.
+### Caveats associated with operation
+
+This Peer Sharing process is design to work in conjunction with Ledger Peers from the chain. There is no assumption that the Peer Sharing process provides a robust defense against sibyl/eclipse attacks. Resistance to such attacks is derived from a connection to Ledger Peers. Consequently the P2P Governor will have a target number of Ledger Peers to maintain contact with. The plan
+regarding Eclipse Evasion is going to be detailed in the Eclipse Evasion documented that was referenced above.
 
 # Plan
 
