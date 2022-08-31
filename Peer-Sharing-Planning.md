@@ -47,8 +47,7 @@ address of node B in order to initiate the connection. There are three possible 
 3. By sampling from addresses obtained from other nodes at runtime (peer sharing).
 
 This document is about enhancing the above process, by replacing the existing peer sharing approach with a more scalable 
-lightweight solution. This approach when combined with [eclipse evasion]() provides for a scalable network while managing the operational
-command on SPO peers recorded in the blockchain.
+lightweight solution. This approach, when combined with [eclipse evasion](), provides for a scalable network while containing the operational load on SPO peers recorded in the blockchain.
 
 ## Context
 
@@ -88,14 +87,14 @@ peers serving as a churn set for hot peers, allowing potentially better warm pee
 over from existing hot ones, or maintaining a diversity in hop distances to aid recovery
 from network events that may disrupt normal network operation. Sources for these Cold,
 Warm and Hot peer sets come from promoting/demoting the so called Root Peers, which can be
-separated into 2: Local Peers and Public Peers. Public Peers consist of both manually
+separated into two groups: Local Peers and Public Peers. Public Peers consist of both manually
 configured addresses and/or ledger peers. Promoting/Demoting Root Peers establishes the
 Known, Established and Active peer sets. More details in the image below:
 
 ![Peer Discovery on Cardano](https://docs.cardano.org/static/aca7c9d1550e032484f4e65cd9c433f8/0f98f/peer-discovery.jpg)
 
-All these sets ought to have targets and/or policies that the P2P Governor needs to try to
-ensure. Targets and policies serve multiple purposes such as resource management and
+All these sets ought to have targets and/or policies that the P2P Governor seeks to
+maintain. Targets and policies serve multiple purposes such as resource management and
 making sure the node can make progress towards an optimum configuration as well as
 safeguard the node against adversarial behavior.
 
@@ -107,7 +106,7 @@ The existing default is that the node will only use these manually configured so
 Alternatively it can be configured to get peers from the ledger as well. 
 
 The P2P Governor will try to maintain the target numbers for each given set, which means it will try to: fetch
-more Known peers; promote a given Cold peer to Warm, if it can't fulfill its targets it will retry after
+more Known peers; promote a given Cold peer to Warm, if it can't fulfil its targets it will retry after
 some delay.
 
 More details can be found in the [Shelley Network
