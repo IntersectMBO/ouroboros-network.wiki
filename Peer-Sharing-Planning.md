@@ -249,6 +249,58 @@ Another use case is when a node indicates in its topology file that it wants to 
 
 # Low Level Design
 
+## Peer Sharing MiniProtocol
+
+### Description
+
+The Peer Sharing MiniProtocol will be a simple Request-Reply protocol. Following the [Shelley Networking Protocol](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x86_64-linux/latest/download/2) document, it should be easy enough to re-use the already existing one to our fit:
+
+![image](https://user-images.githubusercontent.com/20261421/188419041-410b63d8-1f99-403c-bc81-f5de24c0a315.png)
+
+Peer Sharing Protocol is used by nodes to perform share requests to upstream peers. Requested peers will share a subset of their Known Peers.
+
+### State Machine
+
+Protocol Messages (note that this should be refine from the Request-Response protocol above):
+
+- `MsgShareRequest amount`: The client requests a maximum number of peers to be shared (_amount_). Ideally this _amount_ should limited by a protocol level constant to disallow a bad actor from requesting too many peers.
+- `MsgSharePeers [peerAddress]`: The server replies with a set of peers. Ideally the amount of information (e.g. reply byte size) should be limited by a protocol level constant to disallow a bad actor from sending too much information.
+- `MsgDone`: Terminating Message.
+
+<div class="tg-wrap"><table><thead><tr><th colspan="4">Transition Table</th></tr></thead><tbody><tr><td>From State</td><td>Message<br></td><td>Parameters</td><td>To State</td></tr><tr><td>StIdle</td><td>MsgShareRequest</td><td>amount</td><td>StBusy<br></td></tr><tr><td>StBusy</td><td>MsgSharePeers</td><td>[peerAddress]</td><td>StIdle</td></tr><tr><td>StIdle</td><td>MsgDone</td><td></td><td>StDone</td></tr></tbody></table></div>
+
+### CDDL Specification
+
+```CDDL
+;
+; Peer Sharing MiniProtocol
+;
+
+peerSharingMessage = msgShareRequest
+                   / msgSharePeers
+                   / msgDone
+
+msgShareRequest = [0, byte]
+msgSharePeers   = #6.24(bytes .cbor peerAddress)
+msgDone         = [2]
+
+byte = 0..255
+```
+
+## Peer Selection Governor
+
+As mentioned the Peer Selection Governor already has implemented most of the decision mechanisms to perform Peer Sharing. However this implementation is set to ask Cold Peers and we want to change it to Established Peers. As easy as this might be, the whole testing infrastructure has this particular detail in mind, so one would also have to change the test suite to make sure the refactor is successful. Apart from this change, the Peer Selection Governor will also need to include Peer Sharing Willingness information into its decision mechanism.
+
+When receiving the reply to the issued share request all it is needed to do is to filter the response set against the known-to-be-ledger peers to make sure we don't add any ledger peers.
+
+To summarize the low level design decisions for the Peer Selection Governor consist:
+
+- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action to ask Established Peers instead of Cold Peers. 
+
+- Moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed.
+
+- Find a way to adapt [`jobPhase2`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) to include a check for ledger peers (This requires [tagging ledger peers](#))
+
 # Notes
 
 - Network Design PDF should be updated (page 26), it uses the wrong name, it mentions our design is to augment
