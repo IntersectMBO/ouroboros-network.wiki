@@ -22,6 +22,7 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
   * [Peer Sharing MiniProtocol](#peer-sharing-miniprotocol)
     + [Description](#description)
     + [State Machine](#state-machine)
+    + [Server Implementation Details](#server-implementation-details)
     + [CDDL Specification](#cddl-specification)
   * [Changes to Configuration Files](#changes-to-configuration-files)
   * [Changes to Handshake](#changes-to-handshake)
@@ -261,11 +262,11 @@ Another use case is when a node indicates in its topology file that it wants to 
 
 ### Description
 
-The Peer Sharing MiniProtocol will be a simple Request-Reply protocol. Following the [Shelley Networking Protocol](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x86_64-linux/latest/download/2) document, it should be easy enough to re-use the already existing one to our fit:
+The Peer Sharing MiniProtocol will be a simple Request-Reply protocol. Peer Sharing Protocol is used by nodes to perform share requests to upstream peers. Requested peers will share a subset of their Known Peers.
+
+Following the [Shelley Networking Protocol](https://hydra.iohk.io/job/Cardano/ouroboros-network/native.network-docs.x86_64-linux/latest/download/2) document, it should be easy enough to re-use the already existing one to our fit:
 
 ![image](https://user-images.githubusercontent.com/20261421/188419041-410b63d8-1f99-403c-bc81-f5de24c0a315.png)
-
-Peer Sharing Protocol is used by nodes to perform share requests to upstream peers. Requested peers will share a subset of their Known Peers.
 
 ### State Machine
 
@@ -276,6 +277,16 @@ Protocol Messages (note that this should be refine from the Request-Response pro
 - `MsgDone`: Terminating Message.
 
 <div class="tg-wrap"><table><thead><tr><th colspan="4">Transition Table</th></tr></thead><tbody><tr><td>From State</td><td>Message<br></td><td>Parameters</td><td>To State</td></tr><tr><td>StIdle</td><td>MsgShareRequest</td><td>amount</td><td>StBusy<br></td></tr><tr><td>StBusy</td><td>MsgSharePeers</td><td>[peerAddress]</td><td>StIdle</td></tr><tr><td>StIdle</td><td>MsgDone</td><td></td><td>StDone</td></tr></tbody></table></div>
+
+### Server Implementation Details
+
+As soon as the server receives a share request it needs to pick subset not bigger than the value specified in the request's parameter. The reply set needs to be sampled randomly from the Known Peer set according to the following constraints:
+
+- Only pick peers that we managed to connect-to at some point
+- Pick not known-to-be-ledger peers
+- Pick peers that have a public willingness information (e.g. `PeerSharingPublic`).
+
+If a given peer has `PeerSharingPublic` and `DoNotAdvertise` flags enabled at the same time, `DoNotAdvertisePeer` should have priority, so the peer shouldn't be shared. Also if a peer has `PeerSharingPrivate` and `DoAdvertisePeer` enabled at the same time, `PeerSharingPrivate` should be respected. Given this, if a local/remote peer has expressed that its address should be private, when building the response set one should respect that privacy even if some other public flag conflicts with it.
 
 ### CDDL Specification
 
@@ -299,32 +310,36 @@ byte = 0..255
 
 As mentioned in section [Node Configuration and Topology Changes](#node-configuration-and-topology-changes), the node configuration file will need a new flag. This flag will indicate a node's desire to participate in Peer Sharing. Given this is going to be necessary:
 
-- Add a new configuration option called `PeerSharing` with 3 possible values: `NoPeerSharing`, `PeerSharingPublic`, `PeerSharingPrivate`
-- Track `PeerAdvertise` in public roots
+- Add a new configuration option (in [cardano-node/../Configuration/POM.hs](https://github.com/input-output-hk/cardano-node/blob/master/cardano-node/src/Cardano/Node/Configuration/POM.hs)) called `PeerSharing` with 3 possible values: `NoPeerSharing`, `PeerSharingPublic`, `PeerSharingPrivate`.
+  - Propagate this change all the way to the Peer Selection Governor.
+- Track `PeerAdvertise` in public roots, i.e. propagate this from topology files all the way to [RootPeersDNS.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/RootPeersDNS.hs#L283)
+  - This should be done by resolving the domain name and tag all resolved IPs with the configured `advertise` value
+- Update [documentation files](https://github.com/input-output-hk/cardano-node/blob/master/doc/getting-started/understanding-config-files.md)
 
 ## Changes to Handshake
 
 The handshake mini protocol is a generic protocol that can negotiate any kind protocol parameters. It only assumes
-that protocol parameters can be encoded to, and decoded from, CBOR terms. Given this one just needs to add PeerSharing flag values to the as an extra protocol parameter. This will require:
+that protocol parameters can be encoded to, and decoded from, CBOR terms. Given this one just needs to add `PeerSharing` flag values to the as an extra protocol parameter. This will require:
 
 - Adding CBOR encoder/decoder for `PeerSharing` type
 - Extend Handshake protocol to accommodate this extra protocol parameter
 
 ## Changes to Peer Selection Governor
 
-As mentioned the Peer Selection Governor already has implemented most of the decision mechanisms to perform Peer Sharing. However this implementation is set to ask Cold Peers and we want to change it to Established Peers. As easy as this might be, the whole testing infrastructure has this particular detail in mind, so one would also have to change the test suite to make sure the refactor is successful. Apart from this change, the Peer Selection Governor will also need to include Peer Sharing Willingness information into its decision mechanism.
+As mentioned the Peer Selection Governor already has implemented most of the decision mechanisms to perform Peer Sharing. However, this implementation is set to ask Known Peers and we want to change it to Established Peers. Known Peers know nothing about Known Peers so this will require some work and refactoring. Also, the whole testing infrastructure has this particular detail in mind, so one would also have to change the test suite to make sure the refactor is successful.
 
-When receiving the reply to the issued share request all it is needed to do is to filter the response set against the known-to-be-ledger peers to make sure we don't add any ledger peers.
+When receiving the reply to the issued share request one needs to filter the response set against the known-to-be-ledger peers before adding to the Known Peers set, to make sure we don't add any ledger peers.
 
 To summarize the low level design decisions for the Peer Selection Governor consist:
 
-- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action to ask willing, non-ledger Established Peers instead of Cold Peers. 
+- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action;
+  - Only ask non-ledger peers
+  - Only as Established Peers
+  - Only ask Peers with a peer with a willingness value of either `PeerSharingPublic` or `PeerSharingPrivate`.
 
-- Include peer willingness information into picking policy.
+For the change above, moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed.
 
-- Moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed.
-
-- Find a way to adapt [`jobPhase2`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) to include a check for ledger peers (This requires [Changes to Known Peers](#changes-to-known-peers))
+Finding a way to adapt [`jobPhase2`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) to include a check for ledger peers (This requires [Changes to Known Peers](#changes-to-known-peers)) will also be needed.
 
 ## Changes to Known Peers
 
