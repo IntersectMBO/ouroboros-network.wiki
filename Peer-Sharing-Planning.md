@@ -19,6 +19,14 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
     + [Node Configuration and Topology Changes](#node-configuration-and-topology-changes)
   * [Future Enhancements](#future-enhancements)
 - [Low Level Design](#low-level-design)
+  * [Peer Sharing MiniProtocol](#peer-sharing-miniprotocol)
+    + [Description](#description)
+    + [State Machine](#state-machine)
+    + [CDDL Specification](#cddl-specification)
+  * [Changes to Configuration Files](#changes-to-configuration-files)
+  * [Changes to Handshake](#changes-to-handshake)
+  * [Changes to Peer Selection Governor](#changes-to-peer-selection-governor)
+  * [Changes to Known Peers](#changes-to-known-peers)
 - [Notes](#notes)
 
 # Introduction
@@ -287,7 +295,22 @@ msgDone         = [2]
 byte = 0..255
 ```
 
-## Peer Selection Governor
+## Changes to Configuration Files
+
+As mentioned in section [Node Configuration and Topology Changes](#node-configuration-and-topology-changes), the node configuration file will need a new flag. This flag will indicate a node's desire to participate in Peer Sharing. Given this is going to be necessary:
+
+- Add a new configuration option called `PeerSharing` with 3 possible values: `NoPeerSharing`, `PeerSharingPublic`, `PeerSharingPrivate`
+- Track `PeerAdvertise` in public roots
+
+## Changes to Handshake
+
+The handshake mini protocol is a generic protocol that can negotiate any kind protocol parameters. It only assumes
+that protocol parameters can be encoded to, and decoded from, CBOR terms. Given this one just needs to add PeerSharing flag values to the as an extra protocol parameter. This will require:
+
+- Adding CBOR encoder/decoder for `PeerSharing` type
+- Extend Handshake protocol to accommodate this extra protocol parameter
+
+## Changes to Peer Selection Governor
 
 As mentioned the Peer Selection Governor already has implemented most of the decision mechanisms to perform Peer Sharing. However this implementation is set to ask Cold Peers and we want to change it to Established Peers. As easy as this might be, the whole testing infrastructure has this particular detail in mind, so one would also have to change the test suite to make sure the refactor is successful. Apart from this change, the Peer Selection Governor will also need to include Peer Sharing Willingness information into its decision mechanism.
 
@@ -295,11 +318,21 @@ When receiving the reply to the issued share request all it is needed to do is t
 
 To summarize the low level design decisions for the Peer Selection Governor consist:
 
-- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action to ask Established Peers instead of Cold Peers. 
+- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action to ask willing, non-ledger Established Peers instead of Cold Peers. 
+
+- Include peer willingness information into picking policy.
 
 - Moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed.
 
-- Find a way to adapt [`jobPhase2`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) to include a check for ledger peers (This requires [tagging ledger peers](#))
+- Find a way to adapt [`jobPhase2`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) to include a check for ledger peers (This requires [Changes to Known Peers](#changes-to-known-peers))
+
+## Changes to Known Peers
+
+Known Peers will need to be extended with extra information in order to implement Peer Sharing. As already could be inferred from the sections above, Known Peers will need to track:
+
+- Peer Willingness information
+- If they come from ledger
+- If at some point we managed to connect to it.
 
 # Notes
 
