@@ -304,6 +304,14 @@ msgSharePeers   = #6.24(bytes .cbor peerAddress)
 msgDone         = [2]
 
 byte = 0..255
+peerAddress = [ip, portNumber]
+
+portNumber = word16
+
+ip = ip4
+   / ip6
+ip4 = bstr .size 4
+ip6 = bstr .size 16
 ```
 
 ## Changes to Configuration Files
