@@ -28,6 +28,7 @@ _**DISCLAIMER: This document is a work in progress, discussion on the document t
   * [Changes to Handshake](#changes-to-handshake)
   * [Changes to Peer Selection Governor](#changes-to-peer-selection-governor)
   * [Changes to Known Peers](#changes-to-known-peers)
+  * [Suggested Task Order](#suggested-task-order)
 - [Notes](#notes)
 
 # Introduction
@@ -327,25 +328,26 @@ As mentioned in section [Node Configuration and Topology Changes](#node-configur
 ## Changes to Handshake
 
 The handshake mini protocol is a generic protocol that can negotiate any kind protocol parameters. It only assumes
-that protocol parameters can be encoded to, and decoded from, CBOR terms. Given this one just needs to add `PeerSharing` flag values to the as an extra protocol parameter. This will require:
+that protocol parameters can be encoded to, and decoded from, CBOR terms. Given this one just needs to add `PeerSharing` flag values to the codec as an extra protocol parameter. This will require:
 
 - Adding CBOR encoder/decoder for `PeerSharing` type
 - Extend Handshake protocol to accommodate this extra protocol parameter
 
 ## Changes to Peer Selection Governor
 
-As mentioned the Peer Selection Governor already has implemented most of the decision mechanisms to perform Peer Sharing. However, this implementation is set to ask Known Peers and we want to change it to Established Peers. Known Peers know nothing about Known Peers so this will require some work and refactoring. Also, the whole testing infrastructure has this particular detail in mind, so one would also have to change the test suite to make sure the refactor is successful.
+As mentioned the Peer Selection Governor already has implemented most of the decision mechanisms to perform Peer Sharing. However, this implementation is set to ask Known Peers and we want to change it to Established Peers. Known Peers know nothing about Established Peers so this will require some work and refactoring. Also, the whole testing infrastructure has this particular detail in mind, so one would also have to change the test suite to make sure the refactor is successful.
 
 When receiving the reply to the issued share request one needs to filter the response set against the known-to-be-ledger peers before adding to the Known Peers set, to make sure we don't add any ledger peers.
 
 To summarize the low level design decisions for the Peer Selection Governor consist:
 
-- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action;
+- Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action:
   - Only ask non-ledger peers
   - Only as Established Peers
   - Only ask Peers with a peer with a willingness value of either `PeerSharingPublic` or `PeerSharingPrivate`.
+  - Keep the other already builtin metrics (such as not asking the same peer twice too often, etc...)
 
-For the change above, moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed.
+For the change above, moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed, as well as refactoring all the associated tests.
 
 Finding a way to adapt [`jobPhase2`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) to include a check for ledger peers (This requires [Changes to Known Peers](#changes-to-known-peers)) will also be needed.
 
@@ -356,6 +358,16 @@ Known Peers will need to be extended with extra information in order to implemen
 - Peer Willingness information
 - If they come from ledger
 - If at some point we managed to connect to it.
+
+## Suggested Task Order
+
+There might be tasks that can be done in parallel but I'll try to come up with a sequential order that tries to optimize for dependencies:
+
+1. [Changes to Known Peers](#changes-to-known-peers)
+2. [Changes to Configuration Files](#changes-to-configuration-files)
+3. [Changes to Handshake](#changes-to-handshake)
+4. [Peer Sharing MiniProtocol](#peer-sharing-miniprotocol)
+5. [Changes to Peer Selection Governor](#changes-to-peer-selection-governor)
 
 # Notes
 
