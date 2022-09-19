@@ -291,6 +291,8 @@ If a peer has `NoPeerSharing` flag value do not even start the miniprotocol do n
 
 If a given peer has `PeerSharingPublic` and `DoNotAdvertise` flags enabled at the same time, `DoNotAdvertisePeer` should have priority, so the peer shouldn't be shared. Also if a peer has `PeerSharingPrivate` and `DoAdvertisePeer` enabled at the same time, `PeerSharingPrivate` should be respected. Given this, if a local/remote peer has expressed that its address should be private, when building the response set one should respect that privacy even if some other public flag conflicts with it.
 
+When a peer is received via Peer Sharing its `PeerSharing` value will be `PeerSharingPrivate` by default until a handshake is negotiated with it and the value gets updated to whatever value the peer communicates to us.
+
 ### CDDL Specification
 
 ```CDDL
