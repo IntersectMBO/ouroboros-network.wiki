@@ -287,6 +287,8 @@ As soon as the server receives a share request it needs to pick subset not bigge
 - Pick not known-to-be-ledger peers
 - Pick peers that have a public willingness information (e.g. `PeerSharingPublic`).
 
+If a peer has `NoPeerSharing` flag value do not even start the miniprotocol do not ask it for peers. This peer won't even have the Peer Sharing miniprotocol server running.
+
 If a given peer has `PeerSharingPublic` and `DoNotAdvertise` flags enabled at the same time, `DoNotAdvertisePeer` should have priority, so the peer shouldn't be shared. Also if a peer has `PeerSharingPrivate` and `DoAdvertisePeer` enabled at the same time, `PeerSharingPrivate` should be respected. Given this, if a local/remote peer has expressed that its address should be private, when building the response set one should respect that privacy even if some other public flag conflicts with it.
 
 ### CDDL Specification
@@ -301,7 +303,7 @@ peerSharingMessage = msgShareRequest
                    / msgDone
 
 msgShareRequest = [0, byte]
-msgSharePeers   = #6.24(bytes .cbor peerAddress)
+msgSharePeers   = [1, #6.24(bytes .cbor peerAddress)]
 msgDone         = [2]
 
 byte = 0..255
@@ -324,6 +326,7 @@ As mentioned in section [Node Configuration and Topology Changes](#node-configur
 - Track `PeerAdvertise` in public roots, i.e. propagate this from topology files all the way to [RootPeersDNS.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/RootPeersDNS.hs#L283)
   - This should be done by resolving the domain name and tag all resolved IPs with the configured `advertise` value
 - Update [documentation files](https://github.com/input-output-hk/cardano-node/blob/master/doc/getting-started/understanding-config-files.md)
+- If P2P flag is disabled then ignore the `PeerSharing` flag overwriting it to `NoPeerSharing`
 
 ## Changes to Handshake
 
@@ -331,7 +334,9 @@ The handshake mini protocol is a generic protocol that can negotiate any kind pr
 that protocol parameters can be encoded to, and decoded from, CBOR terms. Given this one just needs to add `PeerSharing` flag values to the codec as an extra protocol parameter. This will require:
 
 - Adding CBOR encoder/decoder for `PeerSharing` type
+- Add a new NodeToNode version
 - Extend Handshake protocol to accommodate this extra protocol parameter
+- Change the `nodeToNodeCBORTerm` function to deal with this new protocol parameter. A simple solution would be to populate the missing parameter with `NoPeerSharing` by default.
 
 ## Changes to Peer Selection Governor
 
@@ -363,10 +368,13 @@ Known Peers will need to be extended with extra information in order to implemen
 There might be tasks that can be done in parallel but I'll try to come up with a sequential order that tries to optimize for dependencies:
 
 1. [Changes to Known Peers](#changes-to-known-peers)
-2. [Changes to Configuration Files](#changes-to-configuration-files)
+2. [Changes to Peer Selection Governor](#changes-to-peer-selection-governor)
+  2.1. Refactor
+  2.2. Include Peer Sharing changes
 3. [Changes to Handshake](#changes-to-handshake)
 4. [Peer Sharing MiniProtocol](#peer-sharing-miniprotocol)
-5. [Changes to Peer Selection Governor](#changes-to-peer-selection-governor)
+5. [Changes to Configuration Files](#changes-to-configuration-files) (Needs to change `cardano-node`)
+
 
 # Notes
 
