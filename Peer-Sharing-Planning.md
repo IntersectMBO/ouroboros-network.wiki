@@ -342,8 +342,7 @@ When receiving the reply to the issued share request one needs to filter the res
 To summarize the low level design decisions for the Peer Selection Governor consist:
 
 - Change the [Known Peers `belowTarget`](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/Governor/KnownPeers.hs#L35) Peer Selection Governor action:
-  - Only ask non-ledger peers
-  - Only as Established Peers
+  - Only ask Established Peers
   - Only ask Peers with a peer with a willingness value of either `PeerSharingPublic` or `PeerSharingPrivate`.
   - Keep the other already builtin metrics (such as not asking the same peer twice too often, etc...)
 
