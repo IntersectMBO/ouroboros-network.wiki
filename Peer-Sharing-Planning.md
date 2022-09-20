@@ -371,8 +371,8 @@ There might be tasks that can be done in parallel but I'll try to come up with a
 
 1. [Changes to Known Peers](#changes-to-known-peers)
 2. [Changes to Peer Selection Governor](#changes-to-peer-selection-governor)
-  2.1. Refactor
-  2.2. Include Peer Sharing changes
+   1. Refactor
+   2. Include Peer Sharing changes
 3. [Changes to Handshake](#changes-to-handshake)
 4. [Peer Sharing MiniProtocol](#peer-sharing-miniprotocol)
 5. [Changes to Configuration Files](#changes-to-configuration-files) (Needs to change `cardano-node`)
