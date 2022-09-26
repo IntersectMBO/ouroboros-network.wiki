@@ -287,11 +287,9 @@ As soon as the server receives a share request it needs to pick subset not bigge
 - Pick not known-to-be-ledger peers
 - Pick peers that have a public willingness information (e.g. `PeerSharingPublic`).
 
-If a peer has `NoPeerSharing` flag value do not even start the miniprotocol do not ask it for peers. This peer won't even have the Peer Sharing miniprotocol server running.
+If a peer has `NoPeerSharing` flag value do not do not ask it for peers. This peer won't even have the Peer Sharing miniprotocol server running.
 
 If a given peer has `PeerSharingPublic` and `DoNotAdvertise` flags enabled at the same time, `DoNotAdvertisePeer` should have priority, so the peer shouldn't be shared. Also if a peer has `PeerSharingPrivate` and `DoAdvertisePeer` enabled at the same time, `PeerSharingPrivate` should be respected. Given this, if a local/remote peer has expressed that its address should be private, when building the response set one should respect that privacy even if some other public flag conflicts with it.
-
-When a peer is received via Peer Sharing its `PeerSharing` value will be `PeerSharingPrivate` by default until a handshake is negotiated with it and the value gets updated to whatever value the peer communicates to us.
 
 ### CDDL Specification
 
@@ -352,6 +350,7 @@ To summarize the low level design decisions for the Peer Selection Governor cons
   - Only ask Established Peers
   - Only ask Peers with a peer with a willingness value of either `PeerSharingPublic` or `PeerSharingPrivate`.
   - Keep the other already builtin metrics (such as not asking the same peer twice too often, etc...)
+  - If local peer `PeerSharing` value is `NoPeerSharing`, meaning Peer Sharing is disabled, no Peer Sharing requests should be issued.
 
 For the change above, moving some of the infrastructure from [PeerSelection/KnowPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/KnownPeers.hs) to [PeerSelection/EstablishedPeers.hs](https://github.com/input-output-hk/ouroboros-network/blob/master/ouroboros-network/src/Ouroboros/Network/PeerSelection/EstablishedPeers.hs) will be needed, as well as refactoring all the associated tests.
 
