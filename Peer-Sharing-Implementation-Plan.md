@@ -202,7 +202,7 @@ this, however there may be additional conditions, such as:
 - Is Peer Sharing enabled?
 - Are we in Bulk-Sync?
 
-The next step is to choose which peers to ask to since the Peer Selection Governor already provides a method for deciding how many peers to need fetching (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make share requests, we need to know which peers are available. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
+The next step is to choose which peers to ask to since the Peer Selection Governor already provides a method for deciding how many peers need fetching (old system depends on `policyMaxInProgressGossipReqs` and `policyPickKnownPeersForGossip` variables). To make share requests, we need to know which peers are available, e.g. positive willingness values configured. We can obtain this information through configuration files or handshake. Changes to the [Handshake and Node Configuration and Topology files](#node-configuration-and-topology-changes) are implied by this.
 
 We know which peers are available to ask based on their willingness information. Only established peers should be asked (i.e. start a request-response protocol), as their valency is sufficiently high (if, in the future, we decide that we do need ask cold peers, we can make them 'warm' anyway).
 
@@ -279,6 +279,12 @@ Protocol Messages (note that this should be refine from the Request-Response pro
 
 <div class="tg-wrap"><table><thead><tr><th colspan="4">Transition Table</th></tr></thead><tbody><tr><td>From State</td><td>Message<br></td><td>Parameters</td><td>To State</td></tr><tr><td>StIdle</td><td>MsgShareRequest</td><td>amount</td><td>StBusy<br></td></tr><tr><td>StBusy</td><td>MsgSharePeers</td><td>[peerAddress]</td><td>StIdle</td></tr><tr><td>StIdle</td><td>MsgDone</td><td></td><td>StDone</td></tr></tbody></table></div>
 
+### Client Implementation Details
+
+The initiator side will have to be running indefinitely since protocol termination means either an error or peer demotion. Because of this the protocol won't be able to be run as a simple request-response protocol. To overcome this the client side implementation will use a registry so that each connected peer gets registered and assigned a controller with 2 queues (request, result queues). This controller will be used to issue requests to the client implementation which will be waiting for the queue to be filled up to send a `MsgShareRequest`. After sending a request, the result is put into the result queue.
+
+If a peer gets disconnected, it should get unregistered.
+
 ### Server Implementation Details
 
 As soon as the server receives a share request it needs to pick subset not bigger than the value specified in the request's parameter. The reply set needs to be sampled randomly from the Known Peer set according to the following constraints:
@@ -290,6 +296,8 @@ As soon as the server receives a share request it needs to pick subset not bigge
 If a peer has `NoPeerSharing` flag value do not do not ask it for peers. This peer won't even have the Peer Sharing miniprotocol server running.
 
 If a given peer has `PeerSharingPublic` and `DoNotAdvertise` flags enabled at the same time, `DoNotAdvertisePeer` should have priority, so the peer shouldn't be shared. Also if a peer has `PeerSharingPrivate` and `DoAdvertisePeer` enabled at the same time, `PeerSharingPrivate` should be respected. Given this, if a local/remote peer has expressed that its address should be private, when building the response set one should respect that privacy even if some other public flag conflicts with it.
+
+Computing the result (i.e. random sampling of available peers) needs access to the `PeerSelectionState` which is specific to the `peerSelectionGovernorLoop`. However when initializing the server side of the protocol we have to provide the result computing function early in the consensus side. This means we will have to find a way to delay the function application all the way to diffusion and share the relevant parts of `PeerSelectionState` with this function via a TVar.
 
 ### CDDL Specification
 
