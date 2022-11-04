@@ -311,8 +311,10 @@ peerSharingMessage = msgShareRequest
                    / msgDone
 
 msgShareRequest = [0, byte]
-msgSharePeers   = [1, #6.24(bytes .cbor peerAddress)]
+msgSharePeers   = [1, peerAddresses]
 msgDone         = [2]
+
+peerAddresses = [* peerAddress]
 
 byte = 0..255
 peerAddress = [ip, portNumber]
@@ -321,8 +323,12 @@ portNumber = word16
 
 ip = ip4
    / ip6
-ip4 = bstr .size 4
-ip6 = bstr .size 16
+
+ip4 = [0, word32]
+ip6 = [1, word32, word32, word32, word32, flowInfo, scopeId]
+
+flowInfo = word32
+scopeId = word32
 ```
 
 ## Changes to Configuration Files
