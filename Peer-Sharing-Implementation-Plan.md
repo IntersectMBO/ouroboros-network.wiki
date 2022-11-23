@@ -317,15 +317,13 @@ msgDone         = [2]
 peerAddresses = [* peerAddress]
 
 byte = 0..255
-peerAddress = [ip, portNumber]
+
+              ; ipv4 + portNumber
+peerAddress = [0, word32, portNumber]
+              ; ipv6 + portNumber
+            / [1, word32, word32, word32, word32, flowInfo, scopeId, portNumber]
 
 portNumber = word16
-
-ip = ip4
-   / ip6
-
-ip4 = [0, word32]
-ip6 = [1, word32, word32, word32, word32, flowInfo, scopeId]
 
 flowInfo = word32
 scopeId = word32
