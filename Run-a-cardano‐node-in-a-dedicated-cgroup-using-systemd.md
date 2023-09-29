@@ -64,7 +64,7 @@ RemoveOnStop=true
 To not let other services use the CPUs:
 ```sh
 # run as your $USER
-systemctl set-property --runtime user.slice AllowedCPUs="0-7 12-19":
+systemctl set-property --runtime user.slice   AllowedCPUs="0-7 12-19"
 systemctl set-property --runtime system.slice AllowedCPUs="0-7 12-19"
 ```
 
