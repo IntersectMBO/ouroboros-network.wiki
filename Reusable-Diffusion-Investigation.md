@@ -13,11 +13,13 @@
    * [Configurable Parameters](#configurable-parameters)
    * [Proposed Configuration Structure](#proposed-configuration-structure)
    * [Main P2P Components](#main-p2p-components)
+      - [Cardano Node Implementation Specific Details](#cardano-node-implementation-specific-details)
+      - [Peer Selection Actions](#peer-selection-actions)
       + [Outbound Governor (Peer Selection Governor)](#outbound-governor-peer-selection-governor)
          - [Monitoring Actions](#monitoring-actions)
       + [Churn Governor](#churn-governor)
       + [Inbound Governor, Connection Manager, etc.](#inbound-governor-connection-manager-etc)
-   * [Preliminary Plan](#preliminary-plan)
+   - [Preliminary Steps for Decoupling and Generalizing the Diffusion Layer](#preliminary-steps-for-decoupling-and-generalizing-the-diffusion-layer)
 
 <!-- TOC end -->
 
@@ -208,7 +210,8 @@ Note that all parameters, except for the `LedgerPeerConsensusInterface`, are sta
 To improve the current configuration scheme and provide a cleaner API for third-party users, a new diffusion configuration structure is proposed. The goal is to abstract and hide irrelevant components specific to the Cardano node application (e.g., Block Fetch Mode, Ledger Snapshot, Bootstrap Peers) while allowing users to configure the essential parts of the diffusion layer.
 
 1. **Tracers:** Remains unchanged.
-2. **Tracers Extra:** Remains unchanged.
+2. **Tracers Extra:** These will need to be made extensible so that
+   third-party users can add their own tracers if needed.
 3. **Arguments:** Remains unchanged.
 4. **Arguments Extra:** These will be exposed so that third-party users can
    define and instantiate their own arguments, for example:
@@ -216,11 +219,13 @@ To improve the current configuration scheme and provide a cleaner API for third-
    ```haskell
    data CardanoArgumentsExtra m =
      CardanoArgumentsExtra {
-       caePeerTargets   :: ConsensusModePeerTargets
-     , caeConsensusMode :: ConsensusMode
+       caePeerTargets                      :: ConsensusModePeerTargets
+     , caeReadUseBootstrapPeers            :: STM m UseBootstrapPeers
+     , caeMinBigLedgerPeersForTrustedState :: MinBigLedgerPeersForTrustedState
+     , caeConsensusMode                    :: ConsensusMode
      }
 
-   data ArgumentsExtra apiArgs m =
+   data ArgumentsExtra extraArgs m =
      ArgumentsExtra {
      , daPeerTargets            :: PeerSelectionTargets
      , daOwnPeerSharing         :: PeerSharing
@@ -234,11 +239,17 @@ To improve the current configuration scheme and provide a cleaner API for third-
      , daReadLocalRootPeers     :: STM m (LocalRootPeers.Config RelayAccessPoint)
      , daReadPublicRootPeers    :: STM m (Map RelayAccessPoint PeerAdvertise)
      , daReadLedgerPeerSnapshot :: STM m (Maybe LedgerPeerSnapshot)
-     , daAPIArgs                :: apiArgs
+     , daAPIArgs                :: extraArgs
      }
    ```
 
-5. **Applications:** These remain mostly unchanged, except for `LedgerPeersConsensusInterface`, which will require changes to support all RPC methods required by the N2C communication protocols. This will require an implementation of the protocols on the Cardano node side, and a new handshake protocol as well. Since there is currently a Cardano (Genesis) specific callback (`daUpdateOutboundConnectionsState`), it would be best to abstract over extra consensus callbacks, for example:
+5. **Applications:** These remain mostly unchanged, except for
+   `LedgerPeersConsensusInterface`, which will require changes to support all
+   RPC methods required by the N2C communication protocols. This will require
+   an implementation of the protocols on the Cardano node side, and a new
+   handshake protocol as well. Since there is currently a Cardano (Genesis)
+   specific callback (`daUpdateOutboundConnectionsState`), it would be best to
+   abstract over extra consensus callbacks, for example:
 
    ```haskell
    data CardanoLedgerPeersConsensusInterface m =
@@ -258,10 +269,158 @@ To improve the current configuration scheme and provide a cleaner API for third-
 
    Here `daUpdateOutboundConnectionsState` could always be filled with an empty value like `\_ -> pure ()`, but if one can avoid leaking Cardano specific details the better. Also an extension point is more versatile.
 
-6. **Applications Extra:** The only questionable value in this record is `daBlockFetchMode`, as it is specific to the Block Fetch mini-protocol, and the Churn Governor logic is not decoupled from this and other Cardano Node-specific parameters. If we have two separate implementations for Churn as mentioned below in [Churn Governor](#churn-governor) then having an extension point is a viable option.
+6. **Applications Extra:** The only questionable value in this record is
+   `daBlockFetchMode`, as it is specific to the Block Fetch mini-protocol, and
+   the Churn Governor logic is not decoupled from this and other Cardano
+   Node-specific parameters. If we have two separate implementations for Churn
+   as mentioned below in [Churn Governor](#churn-governor) then having an
+   extension point is a viable option.
 
 <!-- TOC --><a name="main-p2p-components"></a>
 ### Main P2P Components
+
+<!-- TOC --><a name="cardano-node-implementation-specific-details"></a>
+#### Cardano Node Implementation Specific Details
+
+The P2P components that have the most Cardano Node implementation details on
+them and thus can not be made completely general easily are the Outbound
+Governor, the Churn Governor and the Local/Public Root Peers Provider. The
+best way to proceed in order to better separate the concerns and provide the
+best, general API for third party users is to factor out the Cardano specific
+types and parameters of these main components types and arguments into
+different modules. With a good enough module structure we can provide a clean
+and simple API for diffusion instantiation just by importing the right
+modules.
+
+With this being said, a good way to do this would be to:
+
+- Add all extension points mentioned above in `Cardano.{Diffusion, Node, PeerSelection}`
+- Move P2P diffusion instantiation to one of these folders/modules
+- Extend `Ouroboros.Network.Diffusion` to be able to accommodate a third party
+  diffusion instantiations like:
+
+  ```haskell
+data P2P = P2P        -- ^ General P2P mode. Can be instantiated with custom
+                      -- data types
+         | NonP2P     -- ^ Cardano non-P2P mode. Deprecated
+         | P2PCardano -- ^ Cardano P2P mode.
+
+-- | Tracers which depend on p2p mode.
+--
+data ExtraTracers (p2p :: P2P) extraState extraFlags extraPeers m where
+  P2PTracers
+    :: Common.TracersExtra
+           RemoteAddress NodeToNodeVersion         NodeToNodeVersionData
+           LocalAddress  NodeToClientVersion       NodeToClientVersionData
+           IOException   extraState extraState extraFlags extraPeers m
+    -> ExtraTracers 'P2P extraState extraFlags extraPeers m
+
+  P2PCardanoTracers
+    :: Common.TracersExtra
+           RemoteAddress NodeToNodeVersion         NodeToNodeVersionData
+           LocalAddress  NodeToClientVersion       NodeToClientVersionData
+           IOException   CardanoPeerSelectionState CardanoPeerSelectionState
+           PeerTrustable (CardanoPublicRootPeers RemoteAddress) m
+    -> ExtraTracers 'P2PCardano CardanoPeerSelectionState PeerTrustable (CardanoPublicRootPeers RemoteAddress) m
+
+  NonP2PTracers
+    :: NonP2P.TracersExtra
+    -> ExtraTracers 'NonP2P extraState extraFlags extraPeers m
+
+
+-- | Diffusion arguments which depend on p2p mode.
+--
+data ArgumentsExtra (p2p :: P2P) extraArgs extraPeers m where
+  P2PArguments
+    :: Common.ArgumentsExtra extraArgs extraPeers m
+    -> ArgumentsExtra 'P2P extraArgs extraPeers m
+
+  P2PCardanoArguments
+    :: Common.ArgumentsExtra (CardanoArgumentsExtra m) PeerTrustable m
+    -> ArgumentsExtra 'P2PCardano (CardanoArgumentsExtra m) PeerTrustable m
+
+  NonP2PArguments
+    :: NonP2P.ArgumentsExtra
+    -> ArgumentsExtra 'NonP2P extraArgs extraPeers m
+
+-- | Application data which depend on p2p mode.
+--
+data Applications (p2p :: P2P) extraAPI m a where
+  P2PApplications
+    :: Common.Applications
+         RemoteAddress  NodeToNodeVersion   NodeToNodeVersionData
+         LocalAddress   NodeToClientVersion NodeToClientVersionData
+         (CardanoLedgerPeersConsensusInterface m) m a
+    -> Applications 'P2P extraAPI m a
+
+  P2PCardanoApplications
+    :: Common.Applications
+         RemoteAddress  NodeToNodeVersion   NodeToNodeVersionData
+         LocalAddress   NodeToClientVersion NodeToClientVersionData
+         (CardanoLedgerPeersConsensusInterface m) m a
+    -> Applications 'P2PCardano (CardanoLedgerPeersConsensusInterface m) m a
+
+  NonP2PApplications
+    :: Common.Applications
+         RemoteAddress  NodeToNodeVersion   NodeToNodeVersionData
+         LocalAddress   NodeToClientVersion NodeToClientVersionData
+         () m a
+    -> Applications 'NonP2P () m a
+
+-- | Application data which depend on p2p mode.
+--
+data ApplicationsExtra (p2p :: P2P) ntnAddr m a where
+  P2PApplicationsExtra
+    :: Common.ApplicationsExtra ntnAddr m a
+    -> ApplicationsExtra 'P2P ntnAddr m a
+
+  P2PCardanoApplicationsExtra
+    :: Common.ApplicationsExtra ntnAddr m a
+    -> ApplicationsExtra 'P2PCardano ntnAddr m a
+
+  NonP2PApplicationsExtra
+    :: NonP2P.ApplicationsExtra
+    -> ApplicationsExtra 'NonP2P ntnAddr m a
+
+
+-- | Run data diffusion in either 'P2P' or 'NonP2P' mode.
+--
+run :: forall (p2p :: P2P) extraArgs extraState extraFlags extraPeers extraAPI a.
+       Tracers
+         RemoteAddress NodeToNodeVersion
+         LocalAddress  NodeToClientVersion
+         IO
+    -> ExtraTracers p2p extraState extraFlags extraPeers IO
+    -> Arguments
+         IO
+         Socket      RemoteAddress
+         LocalSocket LocalAddress
+    -> ArgumentsExtra p2p extraArgs extraFlags IO
+    -> Applications p2p extraAPI IO a
+
+    -> ApplicationsExtra p2p RemoteAddress IO a
+    -> IO ()
+run _ (P2PTracers _)
+            _ (P2PArguments _)
+            (P2PApplications _)
+            (P2PApplicationsExtra _) =
+    ThirdParty.run ...
+run tracers (P2PCardanoTracers tracersExtra)
+            args (P2PCardanoArguments argsExtra)
+            (P2PCardanoApplications apps)
+            (P2PCardanoApplicationsExtra appsExtra) =
+    void $
+    P2P.run tracers tracersExtra
+            args argsExtra
+            apps appsExtra
+run tracers (NonP2PTracers tracersExtra)
+            args (NonP2PArguments argsExtra)
+            (NonP2PApplications apps)
+            (NonP2PApplicationsExtra appsExtra) = do
+    NonP2P.run tracers tracersExtra
+               args argsExtra
+               apps appsExtra
+  ```
 
 <!-- TOC --><a name="outbound-governor-peer-selection-governor"></a>
 #### Outbound Governor (Peer Selection Governor)
@@ -601,27 +760,25 @@ data CardanoPeerChurnArgs m =
   CardanoPeerChurnArgs {
     cpcaModeVar          :: StrictTVar m ChurnMode
   , cpcaReadFetchMode    :: STM m FetchMode
-  , cpcarTargets         :: ConsensusModePeerTargets
+  , cpcaPeerTargets      :: ConsensusModePeerTargets
   , cpcaReadUseBootstrap :: STM m UseBootstrapPeers
   , cpcaConsensusMode    :: ConsensusMode
   }
 
-data PeerChurnArgs' m extraArgs consensusAPI peeraddr =
-  PeerChurnArgs' {
-    pcaPeerSelectionTracer :: Tracer m (TracePeerSelection peeraddr)
+data PeerChurnArgs m extraArgs extraDebugState extraFlags extraPeers extraAPI peeraddr =
+  PeerChurnArgs {
+    pcaPeerSelectionTracer :: Tracer m (TracePeerSelection extraDebugState extraFlags extraPeers peeraddr)
   , pcaChurnTracer         :: Tracer m ChurnCounters
   , pcaDeadlineInterval    :: DiffTime
   , pcaBulkInterval        :: DiffTime
   , pcaPeerRequestTimeout  :: DiffTime
-  -- | This does not need to be here
-  -- , pcaMetrics             :: PeerMetrics m peeraddr
+  , pcaMetrics             :: PeerMetrics m peeraddr
   , pcaRng                 :: StdGen
   , pcaPeerSelectionVar    :: StrictTVar m PeerSelectionTargets
   , pcaReadCounters        :: STM m PeerSelectionCounters
+  , getLedgerStateCtx      :: LedgerPeersConsensusInterface extraAPI m
   , getLocalRootHotTarget  :: STM m HotValency
-  , peerTarget             :: PeerSelectionTargets
-  , getLedgerStateCtx      :: LedgerPeersConsensusInterface consensusAPI m
-  , pcaExtraArgs           :: extraArgs
+  , getExtraArgs           :: extraArgs
   }
 ```
 
@@ -651,26 +808,197 @@ peerChurnGovernor
     BasicChurnArgs (PeerChurnArgs { ... }) = ...
 ```
 
+A more straightforward approach is to have two implementations: a general one
+and a Cardano Node specific one and the right one is used when instantiating
+diffusion as mentioned in [Cardano Node Implementation Specific Details](#cardano-node-implementation-specific-details).
+
+<!-- TOC --><a name="peer-selection-actions"></a>
+#### Peer Selection Actions
+
+The `Peer Selection Actions` module provides the `withPeerSelectionActions` function, which initializes the ledger peers and local root providers threads and creates a `PeerSelectionActions` record. This record, which includes the `requestPublicRootPeers` function along with other field methods, is primarily used by the Outbound Governor. Notably, `requestPublicRootPeers` contains Cardano-specific node implementation details that should be abstracted for use with any `PublicRootPeers` of type `extraPeers`.
+
+One key observation is that the `PeerSelectionActionsArgs` and `PeerSelectionActions` records contain overlapping information and are only used within this context, without dependencies from other components. Therefore, these can be streamlined into a single record structure.
+
+```haskell
+data PeerSelectionActions extraActions extraPeers extraFlags extraAPI peeraddr peerconn m =
+  PeerSelectionActions {
+       readPeerSelectionTargets   :: STM m PeerSelectionTargets,
+
+       -- | Provides the initial configuration of locally or privately known root peers.
+       --
+       -- Sourced from 'ArgumentsExtra' during Diffusion initialization.
+       --
+       readOriginalLocalRootPeers :: STM m (LocalRootPeers.Config extraFlags RelayAccessPoint),
+
+       readLocalRootPeers         :: STM m (LocalRootPeers.Config extraFlags peeraddr),
+       requestPublicRootPeers     :: LedgerPeersKind -> Int -> m (PublicRootPeers extraPeers peeraddr, DiffTime),
+       peerStateActions           :: PeerStateActions peeraddr peerconn m,
+       getLedgerStateCtx          :: LedgerPeersConsensusInterface extraAPI m,
+       readLedgerPeerSnapshot     :: STM m (Maybe LedgerPeerSnapshot),
+
+       -- | Extension point for third-party users to incorporate additional actions.
+       --
+       extraActions               :: extraActions
+     }
+```
+
+Since `requestPublicRootPeers` relies on a function provided by `ledgerPeerThread`, we need to adjust the `withPeerSelectionActions` function type to a callback, allowing for this dependency and generalizing the implementation:
+
+```haskell
+withPeerSelectionActions
+  :: forall extraActions extraPeers extraFlags extraAPI peeraddr peerconn resolver exception m a.
+     ( Alternative (STM m)
+     , MonadAsync m
+     , MonadDelay m
+     , MonadThrow m
+     , Ord peeraddr
+     , Exception exception
+     , Eq extraFlags
+     )
+  => Tracer m (TraceLocalRootPeers extraFlags peeraddr exception)
+  -> StrictTVar m (Config extraFlags peeraddr)
+  -> PeerActionsDNS peeraddr resolver exception m
+  -> ( (NumberOfPeers -> LedgerPeersKind -> m (Maybe (Set peeraddr, DiffTime)))
+     -> PeerSelectionActions extraActions extraPeers extraFlags extraAPI peeraddr peerconn m)
+  -> WithLedgerPeersArgs extraAPI m
+  -> (   (Async m Void, Async m Void)
+      -> PeerSelectionActions extraActions extraPeers extraFlags extraAPI peeraddr peerconn m
+      -> m a)
+  -> m a
+withPeerSelectionActions
+  localTracer
+  localRootsVar
+  paDNS
+  getPeerSelectionActions
+  ledgerPeersArgs
+  k = do
+    withLedgerPeers
+      paDNS
+      ledgerPeersArgs
+      (\getLedgerPeers lpThread -> do
+          let peerSelectionActions@PeerSelectionActions
+                { readOriginalLocalRootPeers
+                } = getPeerSelectionActions getLedgerPeers
+          withAsync
+            (localRootPeersProvider
+              localTracer
+              paDNS
+              DNS.defaultResolvConf
+              readOriginalLocalRootPeers
+              localRootsVar)
+            (\lrppThread -> k (lpThread, lrppThread) peerSelectionActions))
+```
+
+To further increase flexibility, this module should define general `getPublicRootPeers` and `getPeerShare` functions, enabling both Cardano and third-party applications to utilize these functionalities for their specific requirements.
+
+```haskell
+getPublicRootPeers
+  :: ( Monad m
+     , Monoid extraPeers
+     )
+  => (NumberOfPeers -> m (extraPeers, DiffTime))
+  -> (NumberOfPeers -> LedgerPeersKind -> m (Maybe (Set peeraddr, DiffTime)))
+  -> LedgerPeersKind
+  -> Int
+  -> m (PublicRootPeers extraPeers peeraddr, DiffTime)
+getPublicRootPeers getExtraPeers getLedgerPeers ledgerPeersKind n = do
+  mbLedgerPeers <- getLedgerPeers (NumberOfPeers $ fromIntegral n) ledgerPeersKind
+  case mbLedgerPeers of
+    Nothing -> do
+      (extraPeers, dt) <- getExtraPeers (NumberOfPeers $ fromIntegral n)
+      pure (PublicRootPeers.empty extraPeers, dt)
+    Just (ledgerPeers, dt) ->
+      case ledgerPeersKind of
+        AllLedgerPeers ->
+          pure (PublicRootPeers.fromLedgerPeers ledgerPeers, dt)
+        BigLedgerPeers ->
+          pure (PublicRootPeers.fromBigLedgerPeers ledgerPeers, dt)
+```
+
+---
+
+This revision clarifies and simplifies the structure, emphasizing essential details and refactoring steps while enhancing readability.
+
 <!-- TOC --><a name="inbound-governor-connection-manager-etc"></a>
 #### Inbound Governor, Connection Manager, etc.
 
 The other components that get initialized by diffusion layer do not depend in any way on Cardano specific details and can be customized all by providing the diffusion arguments at the top level, so these should stay the same.
 
-<!-- TOC --><a name="preliminary-plan"></a>
-### Preliminary Plan
+<!-- TOC --><a name="preliminary-steps-for-decoupling-and-generalizing-the-diffusion-layer"></a>
+### Preliminary Steps for Decoupling and Generalizing the Diffusion Layer
 
-Before fully decoupling the diffusion layer and making it reusable for third-party users, there are a few critical steps that should be considered:
+To fully decouple the diffusion layer and make it reusable for third-party use
+cases, several important steps are necessary.
 
-1. **Identify stakeholders/users**: Currently some decisions are not easy/obvious to make due to the lack of
+1. **Stakeholder Identification and Collaboration**
+   - **Objective**: Identify key stakeholders and gather input on design
+     requirements. This will help in making decisions that may not be
+     straightforward, such as defining protocol features for compatibility and
+     extensibility.
+   - **Actions**: Engage with teams such as Mithril to gather feedback,
+     understand integration requirements, and identify any needed enhancements
+     for both Cardano and third-party compatibility.
 
-1. **Documentation and API Clarity**: Before any refactoring, it's crucial to clearly document the current diffusion layer, its interaction with the consensus layer, and all configurable parameters. This will provide a solid foundation for developers to understand the current architecture, especially for those unfamiliar with Cardano internals.
+2. **Documentation and API Specification**
+   - **Objective**: Before restructuring begins, produce comprehensive
+     documentation that describes the current diffusion layer architecture,
+     including its dependencies, interaction points with the consensus layer,
+     and configurable parameters.
+   - **Actions**: Create a detailed API reference for the diffusion layer,
+     covering its dependencies, parameter configurations, and modular
+     extension points. This document will serve as a baseline reference for
+     both Cardano developers and external adopters.
 
-   **This document** should serve this purpose.
+3. **Network Reorganization, Unit Testing and Modularity**
+   - **Objective**: Modularize the `ouroboros-network` to
+   support different configuration and implementations for both
+   Cardano-specific and third-party uses.
+   - **Actions**:
+     - Refactor the `ouroboros-network` to allow users to specify which
+       parameters they want to instantiate their own diffusion with.
+     - Refactor the `ouroboros-network` to allow users to specify which
+       protocols they want to run. Redesign the Node-to-Client (N2C) client to
+       retrieve data needed for diffusion and expanding the N2C protocol where
+       needed.
+     - Run the full test suite and ensure modular test coverage in the
+       redesigned network. Testing should guarantee that at least Cardano node
+       configuration is validated.
+     - Work closely with the performance team to verify that all structural
+       changes maintain high performance for the Cardano node, addressing any
+       performance bottlenecks as they are identified.
 
-2. **Unit Testing and Modularity**: Currently, some parts of the diffusion layer are tightly coupled with Cardano-specific logic. Breaking this dependency requires guaranteeing the current tests pass to ensure no regressions are introduced during refactoring. Also new tests for the general case should be thought of and implemented.
+4. **Abstracting Consensus-Related Logic**
+   - **Objective**: Define a flexible, clear interface between the consensus
+     and diffusion layers.
+   - **Actions**: Abstract consensus interactions (e.g., the N2C RPC protocol)
+     into a standalone interface, minimizing tight coupling with Cardano’s
+     infrastructure. Work with stake holders to figure out the minimal API
+     that should be required.
 
-3. **Abstraction of Consensus-Related Logic**: Since the consensus layer plays a significant role in providing data to the diffusion layer, it's important to first create clear abstractions that encapsulate this interaction (N2C RPC Protocol). A well-defined interface for third-party developers to hook into their own consensus systems will prevent them from having to deal with Cardano-specific details.
+5. **Mithril-Specific Protocol and Network Development**
+   - **Objective**: Implement protocols specific to the Mithril Network, to
+     allow Mithril to run independently on the new diffusion layer.
+   - **Actions**:
+     - Implement a Mithril-specific N2C protocol, including versioning,
+       handshake processes, and the mini-protocol for signature submission,
+       following the designs specified in the CIP.
+     - Design a Node-to-Node protocol for Mithril that supports custom
+       validation rules and a dedicated mempool for signature submission.
+     - Develop the Mithril churn metric to monitor peer behavior and activity.
+     - Implement the executable, covering configuration parsing, KES key
+       integration, and support for custom diffusion configuration options,
+       such as peer targets and topology files.
+     - Explore reusability of Cardano-node code, potentially exposing
+       customizable libraries with APIs that are extensible to fit third-party
+       node requirements.
 
-4. More ??
-
-By addressing these preparatory steps, the final implementation will be more robust, maintainable, and easier for third-party developers to adopt and build upon.
+6. **Performance Validation and Final Integration Testing**
+   - **Objective**: Ensure that the redesigned diffusion layer and
+     `ouroboros-network` maintain stable performance and operational
+     reliability for both Cardano-specific and third-party uses.
+   - **Actions**: Conduct a comprehensive performance analysis in
+     collaboration with the performance team to validate efficiency under both
+     Cardano and generalized configurations. Once stable, perform final
+     integration testing across the Cardano node and Mithril configurations,
+     addressing any regressions or performance challenges to maintain high
+     standards.
