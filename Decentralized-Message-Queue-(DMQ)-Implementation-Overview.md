@@ -21,9 +21,9 @@
 
 ## Overview
 
-This document serves as an architectural extension to
+This document serves as an extension to
 [CIP-137](https://github.com/cardano-foundation/CIPs/tree/master/CIP-0137),
-providing detailed technical insights and implementation guidance for the
+providing technical insights and implementation guidance for the
 proposed Decentralized Message Queue (DMQ), primarily supporting Mithril
 protocol operations.
 
@@ -41,8 +41,7 @@ issue](https://github.com/IntersectMBO/ouroboros-network/issues/5065).
 This document is divided into two parts. The first section outlines the
 network team's interpretation of CIP-137 requirements, discussing both
 implementation considerations and expected business logic. This will form the
-basis for collaboration with the Mithril team. Once alignment is established,
-the second section will provide a detailed implementation plan.
+basis for collaboration with the Mithril team. The second section will provide a more detailed implementation plan.
 
 ## Technical Architecture and Protocol Requirements
 
@@ -102,9 +101,9 @@ flowchart RL
     DMQN3 <-- "N2C Local Message Notification Protocol" --> MAB2
 ```
 
-Signatures flow bi-directionally, starting from Mithril Signers that submit
-messages to local DMQ nodes via the N2C Local Message Submission Protocol.
-These messages are then diffused to other nodes through the N2N Signature
+Signatures in the above diagram, flow from Signers to Aggregators. Starting from Mithril Signers that submit
+messages to local DMQ nodes via the N2C Local Message Submission Protocol,
+these messages are then diffused to other nodes through the N2N Signature
 Diffusion Protocol. Mithril Aggregators, connected via the N2C Message
 Notification Protocol, then receive notifications of new signatures.
 
@@ -130,7 +129,7 @@ during implementation planning.
 
 ### Node-to-Node Signature Submission Protocol
 
-This protocol facilitates message transfer between DMQ nodes, utilizing a
+This protocol facilitates message diffusion between DMQ nodes, utilizing a
 pull-based strategy. The inbound side explicitly requests new messages from
 peers, thereby efficiently managing resource consumption and safeguarding
 against potential DoS attacks.
