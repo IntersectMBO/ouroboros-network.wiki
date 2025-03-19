@@ -122,10 +122,10 @@ additional constraints like TTL enforcement.
 
 This protocol enables local clients (e.g., Mithril Aggregators) to receive
 timely notifications from network nodes regarding newly received messages.
-Connections for notifications are typically longer-lived, facilitating
-immediate updates as new data arrives. The details of maintaining these
-connections and message notification mechanisms will be elaborated further
-during implementation planning.
+
+Here's an improved and clearer version of your section:
+
+As currently specified, the protocol involves short-lived connections where the Aggregator node queries the DMQ node for a single message at a time. This design limitation can result in inefficiencies when multiple messages are available, forcing the Aggregator node to continuously poll the DMQ node. To avoid unnecessary polling, the protocol could instead be enhanced by allowing the DMQ node to indicate, within its response, whether additional messages are available and, if so, how many. This adjustment would streamline communication, reduce redundant connection attempts, and improve overall efficiency with minimal protocol complexity.
 
 ### Node-to-Node Signature Submission Protocol
 
