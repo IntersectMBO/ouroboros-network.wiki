@@ -175,13 +175,114 @@ These limits should guide the sizing of protocol tokens.
 
 ## Implementation Details
 
-### Configuration Options
-
-### Bootstrapping and Peer Discovery
-
 ### Node-to-Client Message Submission Protocol
+
+The Node-to-Client Message Submission Protocol implementation adheres to the [CIP mini-protocol specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#Local-Message-Submission-mini-protocol). The protocol uses the following concrete CDDL specification:
+
+```cddl
+localMessageSubmissionMessage
+  = msgSubmitMessage
+  / msgAcceptMessage
+  / msgRejectMessage
+  / msgDone
+
+msgSubmitMessage = [0, message]
+msgAcceptMessage = [1]
+msgRejectMessage = [2, reason]
+msgDone          = [3]
+
+reason = invalid
+       / alreadyReceived
+       / other
+
+invalid         = [0, tstr]
+alreadyReceived = [1]
+other           = [2, tstr]
+
+messageId    = bstr
+messageBody  = bstr
+blockNumber  = word32
+kesSignature = bstr
+operationalCertificate = bstr
+
+message = [
+  messageId,
+  messageBody,
+  blockNumber,
+  kesSignature,
+  operationalCertificate
+]
+```
+
+Only the server side of this protocol is relevant for this implementation. Upon establishing a new connection via the local socket, the server processes inbound messages according to this protocol. When receiving a `MsgSubmitMessage`, the server must validate the message prior to adding it to the internal mempool. If the message is invalid or has already been received, the server must reject it by sending a `MsgRejectMessage` with the relevant reason and immediately close the connection. If the message is valid, the server adds it to the mempool and responds with `MsgAcceptMessage`. After the response, the connection is closed when the protocol concludes with a `MsgDone`.
 
 ### Node-to-Client Message Notification Protocol
 
-### Node-to-Node Signature Submission Protocol 
+The Node-to-Client Message Notification Protocol also follows the [CIP mini-protocol specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#local-message-notification-mini-protocol) (with a very small modification) and uses the following CDDL specification:
 
+```cddl
+localMessageNotificationMessage
+  = msgNextMessage
+  / msgHasMessage
+  / msgTimeoutMessage
+  / msgDone
+
+msgNextMessage    = [0]
+msgHasMessage     = [1, message, pendingMessages]
+msgTimeoutMessage = [2, reason]
+msgDone           = [3]
+
+; Number of messages that the requesting side can still receive.
+pendingMessages = word32
+
+reason = noNewMessages
+       / other
+
+noNewMessages = [0]
+other         = [1, tstr]
+
+messageId    = bstr
+messageBody  = bstr
+blockNumber  = word32
+kesSignature = bstr
+operationalCertificate = bstr
+
+message = [
+  messageId,
+  messageBody,
+  blockNumber,
+  kesSignature,
+  operationalCertificate
+]
+```
+
+Again, this protocol is concerned primarily with the server side. Upon establishing a connection via the local socket, the server awaits a `MsgNextMessage` from the client. In response, the server sends the earliest unsent message, marking it as sent, and replies using `MsgHasMessage`. The server includes the count of remaining pending messages to prevent unnecessary polling. If no new messages are available, the server must respond with a `MsgTimeoutMessage`, specifying the reason accordingly. The connection concludes with a `MsgDone`.
+
+Note: This protocol currently assumes one-to-one client-server connections and does not explicitly support one-to-many scenarios where multiple Aggregator nodes concurrently request messages. To support multiple Aggregators, the server must track which messages have been sent to which clients. A configurable limit on the fan-out (out-degree) of client connections should be introduced to manage resource usage effectively, rejecting additional incoming connections once the configured limit is exceeded.
+
+### Node-to-Node Signature Submission Protocol
+
+The Node-to-Node Signature Submission Protocol adheres to the [CIP mini-protocol specification and CDDL specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#Message-Submission-mini-protocol).
+
+This protocol involves both outbound and inbound sides. Upon establishing a connection, the Handshake protocol runs using `NodeToNodeVersionData`. Currently, there are no specific protocol parameters to negotiate, so handshake data remains standard and does not directly impact the Signature Submission Protocol.
+
+After the handshake, the Signature Submission Protocol is initialized exclusively for peers identified as _hot_ by the diffusion layer, indicating high activity or network value.
+
+To facilitate the protocol operations, a shared internal state (the `mempool`) is maintained. This mempool stores all messages and tracks their status to determine readiness for Aggregator consumption. 
+
+Messages enter the mempool through two paths:
+
+- Local Message Submission Protocol (from Signer nodes)
+- Signature Submission Protocol (from peer DMQ nodes)
+
+Every message entering the mempool undergoes validation as defined by the CIP (see [Message Authentication Mechanism](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#message-authentication-mechanism)). Each message is independent, allowing parallel validation.
+
+Messages are removed from the mempool upon exceeding a locally configured TTL, with the CIP suggesting a default of 30 minutes.
+
+The current design allows for the possibility that some Aggregators might not receive all diffused messages. However, we believe this scenario is considered acceptable, given that the Aggregators do not require this invariant to hold in order to function properly.
+
+Work is ongoing to develop a reusable version of the transaction submission protocol (utilized by `cardano-node`), which is anticipated to simplify implementation efforts for this protocol.
+
+### Peer Stake Distribution
+
+Message validation requires access to the most recent Peer Stake Distribution data, obtainable from existing mechanisms such as `cardano-cli`. A dedicated mechanism is required to periodically fetch and refresh the stake distribution snapshot every few epochs. This can be efficiently managed via a lightweight background thread periodically updating a shared mutable state variable.
