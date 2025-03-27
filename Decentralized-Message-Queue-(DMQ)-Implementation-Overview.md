@@ -7,7 +7,7 @@
    * [High-Level Overview](#high-level-overview)
    * [Node-to-Client Local Message Submission Protocol](#node-to-client-local-message-submission-protocol)
    * [Node-to-Client Local Message Notification Protocol](#node-to-client-local-message-notification-protocol)
-   * [Node-to-Node Signature Submission Protocol](#node-to-node-signature-submission-protocol)
+   * [Node-to-Node Message Submission Protocol](#node-to-node-message-submission-protocol)
       + [Validation of Signatures](#validation-of-signatures)
       + [Invalidation of Signatures](#invalidation-of-signatures)
    * [Network Handshake](#network-handshake)
@@ -124,7 +124,7 @@ timely notifications from network nodes regarding newly received messages.
 
 As currently specified, the protocol involves short-lived connections where an Aggregator node queries the DMQ node for a single message at a time. This design limitation can result in inefficiencies when multiple messages are available, forcing the Aggregator node to continuously poll the DMQ node. To avoid unnecessary polling, the protocol could instead be enhanced by allowing the DMQ node to indicate, within its response, whether additional messages are available and, if so, how many. This adjustment would streamline communication, reduce redundant connection attempts, and improve overall efficiency with minimal protocol complexity. However, there will be burst of messages shortly after the opening of a signing round, resulting in around 3000 messages per round to be available at a time. Given this it makes more sense to send all messages available in batches (e.g. returning a list of messages instead of just one message and a flag) and rely on the client side to request messages at a suitable rate. 
 
-### Node-to-Node Signature Submission Protocol
+### Node-to-Node Message Submission Protocol
 
 This protocol facilitates message diffusion between DMQ nodes, utilizing a
 pull-based strategy. The inbound side explicitly requests new messages from
@@ -260,7 +260,7 @@ Note: This protocol currently assumes one-to-one client-server connections and d
 
 ### Node-to-Node Signature Submission Protocol
 
-The Node-to-Node Signature Submission Protocol adheres to the [CIP mini-protocol specification and CDDL specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#Message-Submission-mini-protocol).
+The Node-to-Node Message Submission Protocol adheres to the [CIP mini-protocol specification and CDDL specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#Message-Submission-mini-protocol).
 
 This protocol involves both outbound and inbound sides. Upon establishing a connection, the Handshake protocol runs using `NodeToNodeVersionData`. Currently, there are no specific protocol parameters to negotiate, so handshake data remains standard and does not directly impact the Signature Submission Protocol.
 
@@ -271,7 +271,7 @@ To facilitate the protocol operations, a shared internal state (the `mempool`) i
 Messages enter the mempool through two paths:
 
 - Local Message Submission Protocol (from Signer nodes)
-- Signature Submission Protocol (from peer DMQ nodes)
+- Message Submission Protocol (from peer DMQ nodes)
 
 Every message entering the mempool undergoes validation as defined by the CIP (see [Message Authentication Mechanism](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#message-authentication-mechanism)). Each message is independent, allowing parallel validation.
 
