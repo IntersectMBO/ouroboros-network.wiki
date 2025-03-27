@@ -115,17 +115,14 @@ trust between local processes, risks like malformed messages, excessive
 message sizes, or invalid contents are minimal.
 
 Connections are short-lived, reducing complexity in resource management and
-connection handling. Thus, the protocol remains simple and efficient without
-additional constraints like TTL enforcement.
+connection handling.
 
 ### Node-to-Client Local Message Notification Protocol
 
 This protocol enables local clients (e.g., Mithril Aggregators) to receive
 timely notifications from network nodes regarding newly received messages.
 
-Here's an improved and clearer version of your section:
-
-As currently specified, the protocol involves short-lived connections where the Aggregator node queries the DMQ node for a single message at a time. This design limitation can result in inefficiencies when multiple messages are available, forcing the Aggregator node to continuously poll the DMQ node. To avoid unnecessary polling, the protocol could instead be enhanced by allowing the DMQ node to indicate, within its response, whether additional messages are available and, if so, how many. This adjustment would streamline communication, reduce redundant connection attempts, and improve overall efficiency with minimal protocol complexity.
+As currently specified, the protocol involves short-lived connections where an Aggregator node queries the DMQ node for a single message at a time. This design limitation can result in inefficiencies when multiple messages are available, forcing the Aggregator node to continuously poll the DMQ node. To avoid unnecessary polling, the protocol could instead be enhanced by allowing the DMQ node to indicate, within its response, whether additional messages are available and, if so, how many. This adjustment would streamline communication, reduce redundant connection attempts, and improve overall efficiency with minimal protocol complexity. However, there will be burst of messages shortly after the opening of a signing round, resulting in around 3000 messages per round to be available at a time. Given this it makes more sense to send all messages available in batches (e.g. returning a list of messages instead of just one message and a flag) and rely on the client side to request messages at a suitable rate. 
 
 ### Node-to-Node Signature Submission Protocol
 
@@ -150,9 +147,11 @@ messages since there's no dependency between individual messages.
 
 #### Invalidation of Signatures
 
-The TTL of a message should be at least the time that each signature round
-takes (e.g. 10minutes). The CIP offers some data assuming that the TTL of each
-message is around 30 minutes.
+Messages can be garbage collected after their expected TTL has expired. The TTL should at least cover the duration of a signature round (e.g., 10 minutes). However, DMQ nodes are unaware of Mithril-specific details like signing round durations. As a result, they cannot independently determine an appropriate TTL for messages in their mempool — but Signer nodes can.
+
+If Signer nodes include a TTL with each message submitted via the N2C Message Submission protocol, DMQ nodes can use and propagate that value accordingly.
+
+To prevent adversarial nodes from abusing this by assigning excessively long TTLs (potentially leading to DoS attacks), a maximum allowed TTL should be configurable at the protocol level. This lets peers reject connections or messages that exceed the acceptable TTL threshold, protecting against misuse.
 
 ### Network Handshake
 
@@ -167,9 +166,10 @@ Protocol message size limits as defined by CIP-137 are:
 | ---------------------- | ----------- | ----------- |
 | messageBody            | 360 B       | 2,000 B     |
 | blockNumber            | 4 B         | 4 B         |
+| ttl                    | 2 B         | 2 B         |
 | kesSignature           | 448 B       | 448 B       |
 | operationalCertificate | 304 B       | 304 B       |
-| message part totals    | 1,148 B     | 2,788 B     |
+| message part totals    | 1,150 B     | 2,790 B     |
 
 These limits should guide the sizing of protocol tokens.
 
@@ -193,15 +193,18 @@ msgDone          = [3]
 
 reason = invalid
        / alreadyReceived
+       / ttlTooLarge
        / other
 
 invalid         = [0, tstr]
 alreadyReceived = [1]
-other           = [2, tstr]
+ttlTooLarge     = [2]
+other           = [3, tstr]
 
 messageId    = bstr
 messageBody  = bstr
 blockNumber  = word32
+ttl          = word16
 kesSignature = bstr
 operationalCertificate = bstr
 
@@ -209,6 +212,7 @@ message = [
   messageId,
   messageBody,
   blockNumber,
+  ttl
   kesSignature,
   operationalCertificate
 ]
@@ -222,28 +226,20 @@ The Node-to-Client Message Notification Protocol also follows the [CIP mini-prot
 
 ```cddl
 localMessageNotificationMessage
-  = msgNextMessage
-  / msgHasMessage
-  / msgTimeoutMessage
+  = msgNextMessages
+  / msgHasMessages
+  / msgNoMessages
   / msgDone
 
-msgNextMessage    = [0]
-msgHasMessage     = [1, message, pendingMessages]
-msgTimeoutMessage = [2, reason]
-msgDone           = [3]
-
-; Number of messages that the requesting side can still receive.
-pendingMessages = word32
-
-reason = noNewMessages
-       / other
-
-noNewMessages = [0]
-other         = [1, tstr]
+msgNextMessages = [0]
+msgHasMessages  = [1, messages]
+msgNoMessages   = [2]
+msgDone         = [3]
 
 messageId    = bstr
 messageBody  = bstr
 blockNumber  = word32
+ttl          = word16
 kesSignature = bstr
 operationalCertificate = bstr
 
@@ -254,11 +250,13 @@ message = [
   kesSignature,
   operationalCertificate
 ]
+
+messages = [* message]
 ```
 
-Again, this protocol is concerned primarily with the server side. Upon establishing a connection via the local socket, the server awaits a `MsgNextMessage` from the client. In response, the server sends the earliest unsent message, marking it as sent, and replies using `MsgHasMessage`. The server includes the count of remaining pending messages to prevent unnecessary polling. If no new messages are available, the server must respond with a `MsgTimeoutMessage`, specifying the reason accordingly. The connection concludes with a `MsgDone`.
+Again, this protocol is concerned primarily with the server side. Upon establishing a connection via the local socket, the server awaits a `MsgNextMessages` from the client. In response, the server sends all available unsent messages, marking them as sent, and replies using `MsgHasMessages`. If no new messages are available, the server must respond with a `MsgNoMessages`. The connection concludes with a `MsgDone`.
 
-Note: This protocol currently assumes one-to-one client-server connections and does not explicitly support one-to-many scenarios where multiple Aggregator nodes concurrently request messages. To support multiple Aggregators, the server must track which messages have been sent to which clients. A configurable limit on the fan-out (out-degree) of client connections should be introduced to manage resource usage effectively, rejecting additional incoming connections once the configured limit is exceeded.
+Note: This protocol currently assumes one-to-one client-server connections and does not explicitly support one-to-many scenarios where multiple Aggregator nodes concurrently request messages. To support multiple Aggregators, the server must track which messages have been sent to which clients. A configurable limit on the fan-out (out-degree) of client connections should be introduced to manage resource usage effectively, rejecting additional incoming connections once the configured limit is exceeded. For the first iteration of this protocol, only one-to-one connections are going to be supported.
 
 ### Node-to-Node Signature Submission Protocol
 
@@ -277,7 +275,7 @@ Messages enter the mempool through two paths:
 
 Every message entering the mempool undergoes validation as defined by the CIP (see [Message Authentication Mechanism](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#message-authentication-mechanism)). Each message is independent, allowing parallel validation.
 
-Messages are removed from the mempool upon exceeding a locally configured TTL, with the CIP suggesting a default of 30 minutes.
+Messages are removed from the mempool upon exceeding their TTL. The TTL for each message will either come from the Signer node for locally received messages or from other DMQ nodes, assuming that they respect the _max TTL value_ allowed.
 
 The current design allows for the possibility that some Aggregators might not receive all diffused messages. However, we believe this scenario is considered acceptable, given that the Aggregators do not require this invariant to hold in order to function properly.
 
