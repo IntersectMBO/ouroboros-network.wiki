@@ -162,14 +162,14 @@ Currently, no specialized network parameters are required beyond the standard
 
 Protocol message size limits as defined by CIP-137 are:
 
-| Message part           | Lower bound | Upper bound |
-| ---------------------- | ----------- | ----------- |
-| messageBody            | 360 B       | 2,000 B     |
-| blockNumber            | 4 B         | 4 B         |
-| ttl                    | 2 B         | 2 B         |
-| kesSignature           | 448 B       | 448 B       |
-| operationalCertificate | 304 B       | 304 B       |
-| message part totals    | 1,150 B     | 2,790 B     |
+| Message part            | Lower bound | Upper bound |
+| ----------------------- | ----------- | ----------- |
+| messageBody             | 360 B       | 2,000 B     |
+| blockNumber             | 4 B         | 4 B         |
+| ttl (min 0, max 65535s) | 2 B         | 2 B         |
+| kesSignature            | 448 B       | 448 B       |
+| operationalCertificate  | 304 B       | 304 B       |
+| message part totals     | 1,150 B     | 2,790 B     |
 
 These limits should guide the sizing of protocol tokens.
 
