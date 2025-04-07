@@ -122,7 +122,8 @@ connection handling.
 This protocol enables local clients (e.g., Mithril Aggregators) to receive
 timely notifications from network nodes regarding newly received messages.
 
-As currently specified, the protocol involves short-lived connections where an Aggregator node queries the DMQ node for a single message at a time. This design limitation can result in inefficiencies when multiple messages are available, forcing the Aggregator node to continuously poll the DMQ node. To avoid unnecessary polling, the protocol could instead be enhanced by allowing the DMQ node to indicate, within its response, whether additional messages are available and, if so, how many. This adjustment would streamline communication, reduce redundant connection attempts, and improve overall efficiency with minimal protocol complexity. However, there will be burst of messages shortly after the opening of a signing round, resulting in around 3000 messages per round to be available at a time. Given this it makes more sense to send all messages available in batches (e.g. returning a list of messages instead of just one message and a flag) and rely on the client side to request messages at a suitable rate. 
+As currently specified, the protocol involves short-lived connections where an Aggregator node queries the DMQ node for a single message at a time. This design limitation can result in inefficiencies when multiple messages are available, forcing the Aggregator node to continuously poll the DMQ node. To avoid unnecessary polling, the protocol could instead be enhanced by allowing the DMQ node to indicate, within its response, whether additional messages are available and, if so, how many. This adjustment would streamline communication, reduce redundant connection attempts, and improve overall efficiency with minimal protocol complexity. However, there will be burst of messages shortly after the opening of a signing round, resulting in around 3000 messages per round to be available at a time. Given this it makes more sense to design the protocol to avoid polling at all and make connections to be longer lived. This way aggregators could just keep a connection to the DMQ node and receive messages as soon as they were available. Changing this protocol in this way also makes it more flexible and general so it can be used for a wider range of applications (e.g. Peras and Leios).
+
 
 ### Node-to-Node Message Submission Protocol
 
@@ -222,19 +223,22 @@ Only the server side of this protocol is relevant for this implementation. Upon 
 
 ### Node-to-Client Message Notification Protocol
 
-The Node-to-Client Message Notification Protocol also follows the [CIP mini-protocol specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#local-message-notification-mini-protocol) (with a very small modification) and uses the following CDDL specification:
+The Node-to-Client Message Notification Protocol also follows the [CIP mini-protocol specification](https://github.com/cardano-foundation/CIPs/blob/master/CIP-0137/README.md#local-message-notification-mini-protocol) (with a small modification) and uses the following CDDL specification:
 
 ```cddl
 localMessageNotificationMessage
-  = msgNextMessages
-  / msgHasMessages
-  / msgNoMessages
-  / msgDone
+  =
+  ; corresponds to either MsgRequestMessagesBlocking or
+  ; MsgRequestMessagesNonBlocking in the spec
+    msgRequestMessages
+  / msgReplyMessages
+  / msgClientDone
+  / msgServerDone
 
-msgNextMessages = [0]
-msgHasMessages  = [1, messages]
-msgNoMessages   = [2]
-msgDone         = [3]
+msgRequestMessages = [0, isBlocking, ackedMessages]
+msgReplyMessages   = [1, messages]
+msgClientDone      = [2]
+msgServerDone      = [3]
 
 messageId    = bstr
 messageBody  = bstr
@@ -251,12 +255,14 @@ message = [
   operationalCertificate
 ]
 
+isBlocking = false / true
+ackedMessages = * messageId
 messages = [* message]
 ```
 
-Again, this protocol is concerned primarily with the server side. Upon establishing a connection via the local socket, the server awaits a `MsgNextMessages` from the client. In response, the server sends all available unsent messages, marking them as sent, and replies using `MsgHasMessages`. If no new messages are available, the server must respond with a `MsgNoMessages`. The connection concludes with a `MsgDone`.
+Again, this protocol is concerned primarily with the server side. Upon establishing a connection via the local socket, the server awaits a `MsgRequestMessages` from the client. This message can be blocking or non-blocking. If it is a non-blocking request, the server should reply promptly (i.e. within a small timeout) with a (possibly empty) reply. This reply contains a flag saying whether the server still has messages to send or not. If the flag is set to `False` the client must use a blocking request; otherwise it must be a non-blocking request. A blocking request, waits until at least one transaction is available. The client acknowledges what messages it received whenever it issues new requests so that the server can keep track of its internal FIFO for resource management.
 
-Note: This protocol currently assumes one-to-one client-server connections and does not explicitly support one-to-many scenarios where multiple Aggregator nodes concurrently request messages. To support multiple Aggregators, the server must track which messages have been sent to which clients. A configurable limit on the fan-out (out-degree) of client connections should be introduced to manage resource usage effectively, rejecting additional incoming connections once the configured limit is exceeded. For the first iteration of this protocol, only one-to-one connections are going to be supported.
+This protocol currently supports one-to-many client-server connections where multiple Aggregator nodes concurrently requesting messages. The server must track which messages have been sent to which clients and which were acknowledged by them during the lifetime of the connection.
 
 ### Node-to-Node Signature Submission Protocol
 
