@@ -191,49 +191,131 @@ t-digest so each emit is `O(log δ)` amortized rather than the
 per-sample variant's `O(δ log w)`, and let the reader query the TVar
 rather than recompute.
 
-### Feeding an RTT window: two-layer echo scheme
+### Feeding an RTT window: opaque-cookie SDU echo
 
-For the mini-protocol-facing RTT window mentioned above, a natural
-design puts two sources in play — one fast and operational, one
-slower and diagnostic.
+For the mini-protocol-facing RTT window mentioned above, the natural
+place to source per-SDU RTT samples is the SDU header. Both peers
+already parse it, and every SDU can be a probe — no dedicated
+mini-protocol required.
 
-1. **SDU-header echo (operational, per-SDU).** Split today's Word32
-   `mhTimestamp` into two Word16 fields: a sender-stamp and an echo
-   of the last stamp seen from the peer (RFC-7323-style timestamp
-   option, but at the SDU layer). Every SDU is then an RTT probe on
-   both sides — no dedicated protocol required — at the cost of one
-   modulo-2¹⁶ delta per demux. Tick sizing is governed by the
-   reference-anchor cadence, not the current 35-min usable range:
-   with KeepAlive keeping the connection warm (~10 s intervals) plus
-   a doubled timeout budget, ~1 ms per tick (32 s usable) leaves
-   plenty of headroom and keeps typical WAN RTTs (10-200 ms)
-   resolving into meaningful buckets. Coarser than today's 1 μs, so
-   micro-transit details are lost — see layer 2 if you want them
-   back.
+**Why an opaque cookie and not a raw timestamp.** The obvious design
+— stamp outgoing SDUs with the local clock and have the peer echo
+that stamp back, RFC-7323-style — has a security problem: a hostile
+peer can forge an arbitrarily low RTT by echoing a value close to
+the receiver's "just now". Under that scheme the receiver has no
+way to distinguish "you're echoing back a stamp I really sent" from
+"you fabricated a stamp that happens to look plausibly recent". The
+attacker can advertise itself as much closer/faster than it is.
 
-2. **KeepAlive payload timestamp (diagnostic, per-KeepAlive-interval).**
-   Extend the KeepAlive payload to carry a Word32 send timestamp at
-   the current 1 μs precision — same 35-min usable range as today's
-   `mhTimestamp`. One-way delay observations happen at KeepAlive
-   cadence rather than per-SDU, which is fine for offline network
-   characterisation. For bidirectional visibility both sides need to
-   stamp their own message (today's KeepAlive server just echoes the
-   cookie), so this is a versioned protocol change.
+An opaque cookie fixes that: each side draws send-cookies from a
+PRNG whose state is private, and the peer echoes back cookies it has
+actually received. The receiver keeps its own record of
+`(cookie → local send time)` for outstanding sends; when an echo
+arrives it looks the cookie up in that record and computes RTT
+against its own clock. The peer can no longer manufacture cookies —
+at best they can *delay* an echo (which correctly inflates the
+observed RTT — that's real "peer responsiveness has degraded" data)
+or echo an older cookie than the freshest they have (which we can
+also detect, see below). What they cannot do is forge a low RTT.
 
-**Impact on today's DeltaQ machinery.** `PeerGSV` — the value
-BlockFetch actually consumes via `calculatePeerFetchInFlightLimits`
-and friends — is unaffected: `fromSample`
-(`ouroboros-network/lib/Ouroboros/Network/DeltaQ.hs:327`) computes
-`g = (end - start) / 2` and assigns the same G to `inboundGSV` and
-`outboundGSV`, so no decision path exploits per-direction asymmetry
-today. The `TraceStats`/`TraceTransformer` chain that produces
-`TraceRecvDeltaQSample` (a *trace*, not a decision input) is what
-actually reads the per-SDU one-way transit signal; on migration, it
-would need to source from the KeepAlive payload timestamp instead.
-G/S decomposition via `estimateGS` currently relies on SDU-size
-variance in observations — a fixed-size KeepAlive can't reproduce
-that alone. Either vary the KeepAlive payload occasionally, or
-accept losing the G/S split in that trace.
+**Scheme sketch.** Two Word16 fields in the SDU header, one for
+`send` and one for `echo`:
+
+- On egress, the local muxer draws a fresh cookie, records
+  `(cookie, now)` in its outstanding-sends store, and populates
+  `send` with the new cookie plus `echo` with the freshest peer
+  cookie it has observed.
+- On ingress, the local muxer looks up the incoming `echo` in its
+  outstanding-sends store; on a hit it computes
+  `RTT = now − sendTime` and samples the window.
+- A reserved sentinel value distinguishes "no echo available yet"
+  from a real cookie, so peers whose first SDU precedes any receipt
+  don't produce a spurious match.
+
+**Monotone-echo is enforced implicitly.** Peers should always echo
+the freshest cookie they have received. A misbehaving or malicious
+peer might replay an older cookie to inflate our RTT. We defeat
+that by deleting the matched entry on a successful echo *and* every
+outstanding entry sent before it. Any subsequent echo of a stale
+cookie then finds nothing in the store and yields no sample — no
+separate "last accepted" guard needed.
+
+**How long to hold outstanding cookies.** A cookie needs to remain
+in our store until either it's matched or we're sure the peer will
+never echo it. The peer's response can be delayed by a real GC pause
+of multiple seconds, and if the connection goes idle in the peer's
+outbound direction the earliest we'll see any echo is at the next
+KeepAlive fire. Practically: KeepAlive interval + reply timeout +
+peer-pause-budget = tens of seconds. Retention also has to be
+bounded by *count* to keep memory finite under bursty senders —
+a per-connection cap of a few thousand outstanding is comfortable,
+with drop-oldest on overflow.
+
+**Cookie collisions.** Word16 gives 65 535 non-sentinel values;
+a birthday-collision rate of ≈ N/2¹⁶ per insert means N in the low
+thousands is fine (re-roll on collision, expected < 1.1 draws per
+mint). Above that, either widen the cookie or accept the extra
+re-rolls. The wire-cost trade-off is one field per direction: a
+Word16 keeps us at 4 bytes of RTT-relevant header (same as the raw
+Word32 timestamp we're replacing).
+
+**Amortising cookie generation.** On high-throughput bursts, the
+per-SDU PRNG draw and outstanding-store insert are non-trivial. We
+can trade a bounded RTT-precision loss for less work by *reusing*
+the last-minted cookie for SDUs sent within a small mint interval
+(e.g. 1 ms). The recorded send time stays that of the first send in
+the batch, so late SDUs report an RTT over-estimated by up to one
+mint-interval. Cheap and appropriate for RTTs at ms scale and above.
+
+**PRNG hygiene.** The cookie PRNG must be seeded with real entropy
+per connection — a shared or predictable seed would defeat the
+forgery defence, since a peer running the same code could predict
+our cookie stream. In practice: split off a fresh generator from
+whatever entropy tree already exists at connection-manager setup,
+and give each mux instance its own splittable handle so multiple
+muxes don't share state.
+
+#### Impact on DeltaQ diagnostics
+
+The existing DeltaQ trace pipeline (`TraceRecvDeltaQObservation` →
+`TraceStats` → `TraceRecvDeltaQSample`) was originally driven by
+per-SDU one-way transit derived from the raw sender timestamp. With
+cookies there's no clock-domain information on the wire, so one-way
+transit is unrecoverable from the SDU header alone. What we *do*
+have is a per-echo round-trip delay against an SDU size (the size
+of the incoming SDU that carried the echo). Repurposing the
+existing pipeline to consume `(size, roundTripDelay)` pairs keeps
+the trace shape and the downstream consumers, with a shifted
+semantic:
+
+- `estimateGS` fits `delay = G + size · S` by linear regression. It
+  only requires size variance in observations, which mini-protocol
+  traffic gives us naturally. The regression still runs.
+- What it *measures* changes: `S` now characterises round-trip
+  cost per byte of *response* (the peer's send-side serialisation
+  plus our receive-side plus any size-scaling queueing), not
+  one-way network transit per byte. `G` similarly conflates one-way
+  + peer processing + one-way. Fine as a diagnostic; not the same
+  measurement.
+
+Consumers that actually drive decisions (`PeerGSV` via
+`fromSample` → BlockFetch) already assume symmetric round-trip
+halving from KeepAlive RTT samples and don't touch the per-SDU
+transit path, so nothing decision-facing changes.
+
+#### If per-direction one-way delay is wanted back
+
+The cookie scheme structurally cannot yield one-way transit — cookie
+values carry no clock information, and the receiver's clock never
+sees the sender's clock. Recovering that signal requires a
+timestamp carried at a layer where a peer cannot fabricate it. The
+natural home is a payload extension to KeepAlive: each request and
+each response carries a full-precision send timestamp, giving a
+per-KeepAlive-interval per-direction transit sample. That's a
+versioned protocol change and out of scope for the current RTT
+work; noted here because the diagnostic hook the DeltaQ pipeline
+was originally built for could be revived that way if a need
+materialises.
 
 ### Consumer-side vs emit-site timestamping
 
