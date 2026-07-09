@@ -208,11 +208,11 @@ way to distinguish "you're echoing back a stamp I really sent" from
 attacker can advertise itself as much closer/faster than it is.
 
 An opaque cookie fixes that: each side draws send-cookies from a
-PRNG whose state is private, and the peer echoes back cookies it has
-actually received. The peer keeps its own record of
+PRNG whose state is private, and the remote peer echoes back cookies it has
+actually received. The local peer keeps its own record of
 `(cookie → local send time)` for outstanding sends; when an echo
 arrives it looks the cookie up in that record and computes RTT
-against its own clock. The peer can no longer manufacture cookies —
+against its own clock. The remote peer can no longer manufacture cookies —
 at best they can *delay* an echo (which correctly inflates the
 observed RTT — that's real "peer responsiveness has degraded" data)
 or echo an older cookie than the freshest they have (which we can
