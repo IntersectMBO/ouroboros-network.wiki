@@ -80,9 +80,25 @@ Rough priority order for a cardano node:
 6. **Error rates**: count of `TraceSDU{Read,Write}TimeoutException`,
    `TraceExceptionExit` per protocol, over the window.
 
-7. **Mini-protocol uptime / restart rate**: derivable from
-   `TraceCleanExit` / `TraceExceptionExit`. A sliding window doesn't
-   add much here; a plain counter does the job.
+7. **Mini-protocol exit signals** — two distinct events that need
+   to be treated separately:
+   - `TraceExceptionExit` implies the whole mux instance is tearing
+     down, so this is really a connection-death event, not a
+     protocol restart. Track it as a system-wide monotone counter;
+     dashboards derive the rate from counter deltas.
+   - `TraceCleanExit` on a hot mini-protocol (ChainSync,
+     BlockFetch) comes from a peer-selection governor hot→warm
+     demotion; the connection itself persists. Count per active
+     connection as a hot-warm churn signal.
+
+   Sliding windows don't add much for either — a `Sum Int` counter
+   suffices. All metrics in this document are **per-connection**:
+   they live in state anchored to a single mux instance and die with
+   it. ouroboros-network does not carry per-peer state across
+   connection resets, so any per-peer historical view (e.g., "peer X
+   has died 5 times in the last hour") would require the trace
+   consumer to build its own by-address correlation layer above mux
+   — deliberately out of scope here.
 
 8. **Aggregate bearer throughput** for the whole connection — useful
    as a sanity check against the sum of per-protocol byte counts.
@@ -131,7 +147,13 @@ For a node with ~80 inbound + ~50 outbound peers × 5 mini-protocols
 × ~4 metrics = ~2600 windows. At ~32 KB per 1024-sample window with
 a Welford measure, that's ~80 MB resident — significant but
 tractable. TDigest-backed windows are smaller (the digest is
-`O(δ)`, not `O(w)`) but each insert costs `O(δ log w)`.
+`O(δ)`, not `O(w)`). Insertion cost depends on the variant: the
+per-sample TDigest window pays `O(δ log w)` on every insert (combining
+digests up the finger-tree spine); the bucketed variant folds each
+sample into the current open bucket's digest at `O(log δ)` and only
+touches the tree once per bucket period, amortizing the `O(δ log w)`
+tree work over the `k` samples per bucket to `O((δ log w) / k)` per
+insert.
 
 ### Per-event cost
 
@@ -151,13 +173,67 @@ tractable. TDigest-backed windows are smaller (the digest is
 
 ### Where the windowing logic should live
 
-At the **trace consumer**, never on the trace-emit path. Adding new
-state to mux *for stamping purposes* (e.g., the `oldestEnqueued
-:: TVar (Maybe Time)` for the oldest-byte-age recipe below) is fine
-and sometimes necessary — but the sliding-window machinery itself
-(the FT inserts, the rolling-measure recomputations) belongs at the
-consumer. Putting it in the trace path lengthens every
-`traceWith` call.
+**Default: at the trace consumer.** Adding new state to mux *for
+stamping purposes* (e.g., the `oldestEnqueued :: TVar (Maybe Time)`
+for the oldest-byte-age recipe below) is fine and sometimes
+necessary, but the sliding-window machinery itself (the FT inserts,
+the rolling-measure recomputations) belongs at the consumer.
+Everything you push into the emit path is paid for by every
+`traceWith`.
+
+**Exception: statistics that feed back into protocol logic.** If a
+mini-protocol needs to read the statistic — a rolling RTT quantile
+to shape its own behavior, say — the window must live where the
+protocol can observe it, which typically means a shared `StrictTVar`
+updated on the emit path (or immediately alongside it). In that case
+pay extra attention to keeping the update cheap: prefer a bucketed
+t-digest so each emit is `O(log δ)` amortized rather than the
+per-sample variant's `O(δ log w)`, and let the reader query the TVar
+rather than recompute.
+
+### Feeding an RTT window: two-layer echo scheme
+
+For the mini-protocol-facing RTT window mentioned above, a natural
+design puts two sources in play — one fast and operational, one
+slower and diagnostic.
+
+1. **SDU-header echo (operational, per-SDU).** Split today's Word32
+   `mhTimestamp` into two Word16 fields: a sender-stamp and an echo
+   of the last stamp seen from the peer (RFC-7323-style timestamp
+   option, but at the SDU layer). Every SDU is then an RTT probe on
+   both sides — no dedicated protocol required — at the cost of one
+   modulo-2¹⁶ delta per demux. Tick sizing is governed by the
+   reference-anchor cadence, not the current 35-min usable range:
+   with KeepAlive keeping the connection warm (~10 s intervals) plus
+   a doubled timeout budget, ~1 ms per tick (32 s usable) leaves
+   plenty of headroom and keeps typical WAN RTTs (10-200 ms)
+   resolving into meaningful buckets. Coarser than today's 1 μs, so
+   micro-transit details are lost — see layer 2 if you want them
+   back.
+
+2. **KeepAlive payload timestamp (diagnostic, per-KeepAlive-interval).**
+   Extend the KeepAlive payload to carry a Word32 send timestamp at
+   the current 1 μs precision — same 35-min usable range as today's
+   `mhTimestamp`. One-way delay observations happen at KeepAlive
+   cadence rather than per-SDU, which is fine for offline network
+   characterisation. For bidirectional visibility both sides need to
+   stamp their own message (today's KeepAlive server just echoes the
+   cookie), so this is a versioned protocol change.
+
+**Impact on today's DeltaQ machinery.** `PeerGSV` — the value
+BlockFetch actually consumes via `calculatePeerFetchInFlightLimits`
+and friends — is unaffected: `fromSample`
+(`ouroboros-network/lib/Ouroboros/Network/DeltaQ.hs:327`) computes
+`g = (end - start) / 2` and assigns the same G to `inboundGSV` and
+`outboundGSV`, so no decision path exploits per-direction asymmetry
+today. The `TraceStats`/`TraceTransformer` chain that produces
+`TraceRecvDeltaQSample` (a *trace*, not a decision input) is what
+actually reads the per-SDU one-way transit signal; on migration, it
+would need to source from the KeepAlive payload timestamp instead.
+G/S decomposition via `estimateGS` currently relies on SDU-size
+variance in observations — a fixed-size KeepAlive can't reproduce
+that alone. Either vary the KeepAlive payload occasionally, or
+accept losing the G/S split in that trace.
 
 ### Consumer-side vs emit-site timestamping
 
