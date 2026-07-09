@@ -209,7 +209,7 @@ attacker can advertise itself as much closer/faster than it is.
 
 An opaque cookie fixes that: each side draws send-cookies from a
 PRNG whose state is private, and the peer echoes back cookies it has
-actually received. The receiver keeps its own record of
+actually received. The peer keeps its own record of
 `(cookie → local send time)` for outstanding sends; when an echo
 arrives it looks the cookie up in that record and computes RTT
 against its own clock. The peer can no longer manufacture cookies —
