@@ -283,25 +283,65 @@ per-SDU one-way transit derived from the raw sender timestamp. With
 cookies there's no clock-domain information on the wire, so one-way
 transit is unrecoverable from the SDU header alone. What we *do*
 have is a per-echo round-trip delay against an SDU size (the size
-of the incoming SDU that carried the echo). Repurposing the
-existing pipeline to consume `(size, roundTripDelay)` pairs keeps
-the trace shape and the downstream consumers, with a shifted
-semantic:
+of the incoming SDU that carried the echo). Repurposing the pipeline
+to consume `(peerResponseSize, roundTripDelay)` pairs keeps the
+trace shape and the downstream consumers.
 
-- `estimateGS` fits `delay = G + size · S` by linear regression. It
-  only requires size variance in observations, which mini-protocol
-  traffic gives us naturally. The regression still runs.
-- What it *measures* changes: `S` now characterises round-trip
-  cost per byte of *response* (the peer's send-side serialisation
-  plus our receive-side plus any size-scaling queueing), not
-  one-way network transit per byte. `G` similarly conflates one-way
-  + peer processing + one-way. Fine as a diagnostic; not the same
-  measurement.
+The true round-trip model is
 
-Consumers that actually drive decisions (`PeerGSV` via
-`fromSample` → BlockFetch) already assume symmetric round-trip
-halving from KeepAlive RTT samples and don't touch the per-SDU
-transit path, so nothing decision-facing changes.
+```
+RTT ≈ G_rt + S_out · ourSize + S_in · peerSize + peerProcess
+```
+
+The `S_in · peerSize` term appears *once* — it's the peer's
+outbound serialisation to us, on the return leg. If we regress
+`RTT ~ peerSize` and `ourSize` is uncorrelated with `peerSize`
+(the client's request size doesn't predict the server's response
+size, which holds across virtually all Cardano mini-protocols):
+
+```
+E[RTT | peerSize] = (G_rt + peerProcess + S_out · <ourSize>) + S_in · peerSize
+```
+
+So the *slope* of the fit is still `S_in` — the exact same quantity
+the historical one-way regression estimated. `estDeltaQS` retains
+its meaning: seconds-per-byte on the receive-side path. The
+*intercept* now bundles the fixed round-trip cost plus a small
+constant from the mean of our-send-size contribution.
+
+The saving grace is that in Cardano non-tx-submission traffic
+(chain-sync, block-fetch, keepalive) *requests are tiny*: a slot
+number, a hash, a heartbeat. `ourSize` is 10s of bytes. At
+100 Mbit link speeds `S_out · ourSize` is sub-microsecond — far
+below the millisecond-scale noise floor of a WAN RTT. The
+unmodelled term contributes negligible residual variance and its
+mean is a rounding error in the intercept. So the single-regressor
+fit against `peerSize` is a good approximation for the dominant
+traffic patterns.
+
+**Tx-submission is the exception.** Transaction batches on the
+producer→consumer direction can be KB-scale; `S_out · ourSize`
+can reach millisecond levels and pollute the residual. Mixed with
+other-protocol samples this shows up as extra V-variance and a
+slightly worse R². If it becomes a real problem, filter
+tx-submission SDUs from the trace input stream, or bucket the
+StatsA accumulator by mini-protocol number so tx-submission has
+its own regressor. Nothing needs to change on the wire.
+
+**Halving the RTT before regressing is *wrong*.** It's tempting
+because the intercept looks ~2× the historical one-way `G_ow`
+under symmetric transit, so `RTT/2 ~ peerSize` would produce a
+one-way-shaped intercept. But `S_in · peerSize` appears in RTT
+once, not twice — halving `y` in the regression halves the slope
+too, giving `S_in / 2` instead of `S_in`. That's a factor-of-2
+error on the metric consumers actually care about. Don't halve.
+
+Consumers that actually drive decisions (`PeerGSV` via `fromSample`
+→ BlockFetch) don't touch this trace path — they already assume
+symmetric halving of KeepAlive-derived RTT and derive their own
+GSV estimates from there. So nothing decision-facing is affected
+by the round-trip re-interpretation of the DeltaQ diagnostic
+trace.
 
 #### If per-direction one-way delay is wanted back
 
