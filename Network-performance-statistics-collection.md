@@ -820,3 +820,133 @@ A reasonable first round:
    ([items 1 and 2 here](#measurements-blocked-on-missing-traces)),
    but they require library changes. Cleanest if done as a focused
    follow-up PR.
+
+
+## Appendix: cleaning up tx-submission bias in the DeltaQ trace
+
+The [DeltaQ diagnostics](#impact-on-deltaq-diagnostics) section
+argued that the current round-trip-vs-response-size regression is a
+good approximation for typical Cardano traffic because request sizes
+are tiny relative to response sizes — with the notable exception of
+tx-submission, where the client can send KB-scale transaction batches
+and `S_out · ourSize` climbs into the millisecond band. This
+appendix sketches how to keep tx-submission's data without letting it
+pollute the fits.
+
+### Prerequisite: enrich the per-echo observation with the protocol number
+
+The muxer emits `TraceRecvDeltaQObservation Word16 DiffTime` today.
+Widen it to carry the mini-protocol number:
+
+```haskell
+TraceRecvDeltaQObservation MiniProtocolNum Word16 DiffTime
+```
+
+The demuxer already has the full SDU header at hand when
+`processIngress` returns a match, so the extra field is just
+`msNum (msHeader sdu)`. This prerequisite is a self-contained diff
+and doesn't force any pipeline shape — downstream trace consumers
+can already start filtering or bucketing at their end. Everything
+below builds on it.
+
+### Shape A: filter, don't bucket
+
+Drop observations whose protocol number is in a caller-supplied
+excluded set. `StatsA` and the sample struct stay unchanged; you
+just lose the polluted observations.
+
+- Tiny change: one guard, one config field.
+- Loses tx-submission DeltaQ data entirely.
+- Preserves the trace's shape: still one `TraceRecvDeltaQSample`
+  per period.
+- Good if you only care about G/S for chain-sync / block-fetch /
+  keepalive-shaped traffic (the majority).
+
+### Shape B: bucket per protocol
+
+Change `StatsA`'s `observables` from `IntMap PerSizeRecord` to
+`Map MiniProtocolNum (IntMap PerSizeRecord)`. Thread the
+`MiniProtocolNum` through `step`; have `constructSample` emit *a
+list of samples* rather than one. Enrich the emitted trace to carry
+the protocol tag.
+
+- Larger change: `StatsA`, `step`, `constructSample`, the emitted
+  trace, and the trace consumers all grow.
+- Tx-submission data is isolated, not lost — dashboards can either
+  display it separately or aggregate across all buckets.
+- You get per-protocol G/S as a genuine diagnostic bonus
+  (block-fetch vs chain-sync per-byte cost visible side-by-side).
+- Downstream cost: more trace events per period (one per active
+  protocol, ≤ 5-ish for Cardano).
+
+### Recombining Shape-B buckets into an aggregate
+
+Bucketing doesn't force per-protocol-only dashboards. Because
+`PerSizeRecord` is a `Semigroup`, the raw per-protocol data folds
+into a pooled record in one call:
+
+```haskell
+poolAcross :: Map MiniProtocolNum (IntMap PerSizeRecord)
+           -> IntMap PerSizeRecord
+poolAcross = Map.foldr (IntMap.unionWith (<>)) IntMap.empty
+```
+
+Feed the pooled `IntMap` through the same `constructSample`
+machinery and you get an aggregate `OneWayDeltaQSample` with the
+same shape as today's.
+
+The interesting property is that `PerSizeRecord`'s `<>` does
+asymmetric things to its fields:
+
+- `minTransitTime a <> minTransitTime b = min a b` — the floor.
+- `count`, `sumTransitTime`, `sumTransitTimeSq` — summed.
+
+`estimateGS` regresses on `(size, minTransitTime)` per size bucket,
+so the **slope estimate for the pooled fit uses the min-across-
+protocols delay at each response size**. That's a nice property
+here: for a given response size, the observation with the smallest
+delay is going to be from the protocol whose *our-send* was
+smallest — small `ourSize` gives a small `S_out · ourSize` term.
+So the pooled slope naturally excludes tx-submission's
+size-inflated observations from the regression — the min filter
+does the same job as an explicit filter, without discarding
+tx-submission from the population.
+
+V-variance is a different story: `sumTransitTime` and
+`sumTransitTimeSq` are summed straight, so the pooled V-mean and
+V-var reflect *all* traffic, tx-submission included. That's
+arguably what you want in an aggregate sample: "how much variance
+did the peer's traffic show, including tx-submission bursts?"
+
+So a pooled `OneWayDeltaQSample` under Shape B ends up with a
+reasonable interpretation for free:
+
+- `estDeltaQS`, `estDeltaQG` — close to what you'd get from the
+  "clean" protocols alone, since the min-transit floor filters
+  tx-submission's noise out of the slope.
+- `estDeltaQVMean`, `estDeltaQVVar` — reflect the full population
+  including tx-submission.
+- `estR` — fit quality of the min-transit-vs-size regression;
+  largely unaffected by tx-submission (whose contribution is above
+  the min floor).
+
+Practical shape for the trace transformer under Shape B: emit one
+`TraceRecvDeltaQSample` per protocol *and* one pooled
+`TraceRecvDeltaQSample` per period (tagged with a sentinel
+`MiniProtocolNum 0` or a distinguished label). Dashboards then
+choose per-protocol or aggregate as needed, without either view
+having to be reconstructed downstream.
+
+If a "clean" aggregate that leaves tx-submission out entirely is
+preferable, the same fold just skips its bucket:
+
+```haskell
+poolExcluding :: [MiniProtocolNum]
+              -> Map MiniProtocolNum (IntMap PerSizeRecord)
+              -> IntMap PerSizeRecord
+poolExcluding excludes = Map.foldrWithKey step IntMap.empty
+  where step k v acc | k `elem` excludes = acc
+                     | otherwise         = IntMap.unionWith (<>) v acc
+```
+
+Cheap, and gives whichever aggregate the caller wants.
