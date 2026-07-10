@@ -343,6 +343,78 @@ GSV estimates from there. So nothing decision-facing is affected
 by the round-trip re-interpretation of the DeltaQ diagnostic
 trace.
 
+##### Recovering per-byte cost from response bursts
+
+A single request often produces several response SDUs — the first
+gets a proper RTT match, but the second through N-th echo the same
+cookie (peer hasn't received a fresher one yet from us) and would
+otherwise be dropped by the "delete-on-match + prune older" logic.
+That's a lot of data left on the floor: for block-fetch or
+chain-sync bulk replies the follow-up SDUs are exactly the ones
+arriving back-to-back at the peer's serialisation rate.
+
+The follow-up SDUs are worth capturing, but *what delay do we
+attribute to them?* The natural candidates aren't equivalent:
+
+1. **`now − originalSendTime`** (same reference as the first
+   match). For SDU *i* of the burst this equals
+   `RTT + peer_processing + Σ_{j<i} S · size_j` — it grows with the
+   *cumulative* bytes received so far, not with SDU *i*'s own size.
+   Feeding `(size_i, now − sendTime)` pairs into the existing G/S
+   regression would bias the slope, because for a given size the
+   delay depends on the SDU's position in the burst. Simple; wrong
+   fit.
+2. **`now − lastEchoTime`** (time since the previous SDU of the
+   same burst). Equals `S · size_i + tiny_inter_SDU_gap` — a clean
+   estimator of the peer's per-byte serialisation cost `S` with
+   essentially no intercept G. Excellent for slope estimation;
+   silent on G. Requires one extra piece of muxer state:
+   `last-echo-time` alongside the tracked cookie.
+3. **Cumulative-size + delay**. Track running `Σ size` under the
+   cookie, feed `(cumSize, now − sendTime)` into the existing G/S
+   regression. Same intercept + slope model as today, with
+   proportionally more data points. Requires the running sum in
+   state; also, each burst's samples are strongly correlated (same
+   G and S offsets), which can over-tighten the regression's
+   apparent confidence (R² inflated by autocorrelation rather than
+   independent signal). Uses one accumulator but tricky
+   statistically.
+
+We pick **option 2**. It measures a genuinely distinct signal —
+peer per-byte serialisation cost, with no G component — that
+complements the RTT regression's estimates without competing with
+it. The mux tracks a `(cookie, first-echo-time, last-echo-time)`
+cursor holding the most recently matched cookie. On a follow-up
+SDU that echoes the same cookie, the muxer computes the *inter-SDU
+gap* `now − last-echo-time`, updates the cursor, and surfaces the
+observation as a distinct trace event (`TraceRecvBurstSDU`)
+carrying `(protocol, size, gap)`.
+
+Two implementation notes worth calling out:
+
+- **Two accumulators, one sample struct.** RTT and inter-SDU gaps
+  measure different things: RTT is `G + S·size` (peer response
+  byte cost plus fixed round-trip), inter-SDU gap is `S·size`
+  through-origin (peer inter-SDU serialisation only). Mixing them
+  into the same regression would give a biased slope. The mux
+  keeps them separate in the sample accumulator and emits both
+  `estDeltaQS` and `estBurstS` in the periodic
+  `TraceRecvDeltaQSample`.
+- **Adversarial upper bound.** A peer could keep echoing the same
+  cookie forever to synthesise "burst" observations at will. The
+  cursor therefore carries a first-match timestamp and is evicted
+  once `now − first-match-time > burstMaxAge` (default 1 s —
+  generous for a legitimate response burst at wire speed, tight
+  enough to bound replay). A concrete number, tunable.
+
+The `estBurstS` estimator itself is deliberately simple:
+`Σ gap / Σ size` — total observed serialisation time divided by
+total observed bytes. Through-origin least-squares would weight
+larger SDUs more, but the total-time-over-total-bytes formulation
+answers the intuitively-meaningful question "on average, how many
+seconds does the peer take per byte in a burst?" with a single
+division. NaN when a period has no burst observations.
+
 #### If per-direction one-way delay is wanted back
 
 The cookie scheme structurally cannot yield one-way transit — cookie
@@ -950,3 +1022,4 @@ poolExcluding excludes = Map.foldrWithKey step IntMap.empty
 ```
 
 Cheap, and gives whichever aggregate the caller wants.
+
