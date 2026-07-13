@@ -757,8 +757,8 @@ the same pattern for EBs would suffice.
 
 The same per-EB arrival log that enables path-length reconstruction
 also lets us directly measure Yves Hauser's §5.6 conditional
-probability: *given certification succeeded at $t_v = 7\,\text{s}$,
-did all $N$ honest nodes receive the EB body by $t = 14\,\text{s}$?*
+probability: *given certification succeeded at $t_v = 7\text{ s}$,
+did all $N$ honest nodes receive the EB body by $t = 14\text{ s}$?*
 See [`leios-conditional-diffusion.md`](leios-conditional-diffusion.md)
 for the full analysis; the operational recipe is:
 
@@ -767,9 +767,9 @@ for the full analysis; the operational recipe is:
 - Log certification outcome per EB (from `cardano-tracer`'s
   block-diffusion / EB-certification traces).
 - For each EB $j$ with $C_j$ (certification succeeded), check whether
-  $\max_i T_j^{(i)} \le 14\,\text{s}$.
+  $\max_i T_j^{(i)} \le 14\text{ s}$.
 - Empirical estimator:
-  $\hat{F}_{\text{full}\mid C}(14) = \frac{\#\{j : C_j \text{ AND all arrived by 14 s}\}}{\#\{j : C_j\}}$.
+  $\hat{F}_{\text{full}\mid C}(14) = \frac{\left|\{j : C_j \text{ AND all arrived by 14 s}\}\right|}{\left|\{j : C_j\}\right|}$.
 
 Yves's formula predicts $\approx 1.000$ at the report's default
 parameters. The testnet gives us an empirical rate. Detection tail
@@ -1089,12 +1089,12 @@ instrumentation.
 
 - *Per-round certification outcome autocorrelation.* From
   `cardano-tracer`'s EB-certification traces, compute
-  $\mathrm{Corr}(\mathrm{fail}_R, \mathrm{fail}_{R+k})$ for
+  $\mathrm{Corr}(\mathrm{fail}(R), \mathrm{fail}(R+k))$ for
   $k = 1, 2, \ldots$. Positive autocorrelation is the cascade
   signature; the decay rate quantifies memory depth. The
   independent-Bernoulli null hypothesis gives $\mathrm{Corr} = 0$.
 - *EB body size vs prior-round outcome.* Cross-tabulate round
-  $R+1$'s body size against $\mathrm{fail}_R$. If body size
+  $R+1$'s body size against $\mathrm{fail}(R)$. If body size
   systematically grows after a failure, that's the direct
   feedback signature. Available today from block-production
   traces.

@@ -646,7 +646,7 @@ kernel ACKs promptly. (Linux + `tracetcpinfo` compile flag only;
 usable on measurement nodes.)
 
 **Geographic minimum RTT.**  From a peer's IP, compute
-$T_{\min} \approx 2 \times d_{\text{km}} / 200{,}000\,\text{km/s}$
+$T_{\min} \approx 2 \times d_{\text{km}} / 200{,}000\text{ km/s}$
 — the speed-of-light lower bound on round-trip through fibre.
 `PeerRTT.quantile` below $T_{\min}$ is impossible (someone is
 forwarding — either legitimate CDN or adversarial proxy).

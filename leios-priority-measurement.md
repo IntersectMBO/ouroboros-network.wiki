@@ -23,7 +23,7 @@ DeltaQ — produces an *input to a model*. This one produces the
 
 The single number it yields:
 
-$$\hat{F}_{\text{full}\mid C}(14) = \frac{\#\{j : C_j \text{ AND all nodes received EB body by 14 s}\}}{\#\{j : C_j\}}$$
+$$\hat{F}_{\text{full}\mid C}(14) = \frac{\left|\{j : C_j \text{ AND all nodes received EB body by 14 s}\}\right|}{\left|\{j : C_j\}\right|}$$
 
 That's Yves Hauser's §5.6 conditional probability, but *empirically* —
 no assumptions about loss rate, no assumptions about which cwnd law

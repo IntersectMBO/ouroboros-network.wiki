@@ -10,9 +10,9 @@ and
 adds a §5.6 that answers a specific network-safety question:
 
 > *Given that an EB was certified at the voter deadline
-> $t_v = 7\,\text{s}$, what is the probability that all $N = 2500$
+> $t_v = 7\text{ s}$, what is the probability that all $N = 2500$
 > honest nodes have received the EB body by the end of the round at
-> $t = 14\,\text{s}$?*
+> $t = 14\text{ s}$?*
 
 **Why it matters.** Linear Leios inherits from Full Leios (Coretti et
 al. 2025, Lemma 7) a network-safety property: certification of an EB
@@ -52,8 +52,8 @@ conditional "given certification, everyone made it".
 - $N = 2500$ — honest nodes.
 - $M = 600$ — committee voters.
 - $\tau = 0.75$ — quorum threshold.
-- $t_v = 3L_{\text{hdr}} + L_{\text{vote}} = 7\,\text{s}$ — voter deadline.
-- $t = L_{\text{total}} = 14\,\text{s}$ — round end.
+- $t_v = 3L_{\text{hdr}} + L_{\text{vote}} = 7\text{ s}$ — voter deadline.
+- $t = L_{\text{total}} = 14\text{ s}$ — round end.
 - $P(C) = \overline{B}(\lceil\tau M\rceil-1;\, M,\, G(t_v))$ —
   marginal certification probability.
 
@@ -178,10 +178,10 @@ validate only the inputs. Recipe:
    - $C_j$ = certification-succeeded flag
    - $T_j^{(1)}, \ldots, T_j^{(N)}$ = per-node arrival times for
      this EB
-   - Compute whether $\max_i T_j^{(i)} \le 14\,\text{s}$.
+   - Compute whether $\max_i T_j^{(i)} \le 14\text{ s}$.
 4. **Empirical estimator.**
 
-$$\hat{F}_{\text{full}\mid C}(14) = \frac{\#\{j : C_j \text{ AND all arrived by 14 s}\}}{\#\{j : C_j\}}$$
+$$\hat{F}_{\text{full}\mid C}(14) = \frac{\left|\{j : C_j \text{ AND all arrived by 14 s}\}\right|}{\left|\{j : C_j\}\right|}$$
 
 5. **Compare to Yves's formula.** If $\hat{F}_{\text{full}\mid C}(14)
    \approx 1.000$, the headline result is validated. If systematically
@@ -332,7 +332,7 @@ $F_{\text{full}\mid C}$ is higher *on the rounds that certify* —
 but the base rate is unchanged.
 
 Trigger: a voter observing its own EB arrival approaching
-$t_v = 7\,\text{s}$ can refuse to vote for that round.
+$t_v = 7\text{ s}$ can refuse to vote for that round.
 
 Runs into the observation-manipulation attack surface (Proposal A of
 `threat-model-additions.md`) — voters that self-throttle based on
@@ -341,7 +341,7 @@ Median-based aggregation and hysteresis apply.
 
 ### 4. Freshest-First-Delivery driven by observed $T_j$
 
-A non-voter node close to $t = 14\,\text{s}$ that hasn't yet received
+A non-voter node close to $t = 14\text{ s}$ that hasn't yet received
 the EB body can *actively pull* it from a peer (rather than waiting
 on its default upstream diffusion). This turns a passive receive
 into an active pull for the tail of $G$, empirically improving
