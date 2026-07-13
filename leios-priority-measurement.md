@@ -33,9 +33,14 @@ Just count.
 Two possible outcomes:
 
 - **$\hat{F}_{\text{full}\mid C}(14) = 1.000$ across the campaign.**
-  Yves's headline result is directly validated on real conditions.
-  Confidence in the CIP-0164 safety property increases substantially.
-  The report's optimism has empirical grounding.
+  Yves's *body-only, honest-case* headline is validated on real
+  conditions — necessary, but not the whole safety story. Closure
+  coverage and adversarial diffusion ($G_{\text{adv}}$, the T22
+  targeted-release case) are separate questions this body-arrival
+  count does not answer (see
+  [`leios-conditional-diffusion.md`](leios-conditional-diffusion.md)).
+  For what it covers, confidence in the CIP-0164 safety property
+  increases.
 - **$\hat{F}_{\text{full}\mid C}(14) < 1$.** A direct observation of
   the Coretti-et-al.-Lemma-7-analog safety property failing on the
   mesh. Certification succeeded, but some honest node didn't have
@@ -145,8 +150,12 @@ correcting the bias:
 - If inferred paths are close to 3.6 hops, we've established a lower
   bound but haven't proven the report right — true paths could be
   longer.
-- If inferred paths are much shorter than 3.6 hops, the report is
-  pessimistic. Also clear.
+- If inferred paths come out *shorter* than 3.6 hops, this is the
+  confounded direction: the one-sided downward bias means a short
+  reading cannot distinguish "genuinely short paths" from "longer
+  paths the fastest-route inference shortened". *Not* a clear finding
+  on its own — resolve it by recording `arrived_from_peer` (below),
+  which removes the inference entirely.
 
 The bias direction favours detecting *worse-than-report* outcomes —
 convenient for a validation frame focused on catching unpleasant
@@ -180,7 +189,10 @@ sender-receiver-EB triples across nodes).
   trace stream at the mux layer (it usually is), persist it in
   Phase 1 — no new instrumentation needed, just enable the extra
   field in the log schema. Turns Phase 2 into "no code changes
-  required, enable additional log field".
+  required, enable additional log field". Prefer this whenever the
+  field is available: recording the forwarder observes path length
+  directly and so **removes the fastest-route inference bias**
+  entirely, rather than leaving it to be reasoned around.
 
 ## What it doesn't give (for balance)
 
@@ -189,6 +201,18 @@ sender-receiver-EB triples across nodes).
   gives end-to-end, not per-hop.
 - **Loss rate `p` distribution.** For that, TCPInfo (Linux-only,
   testnet-only, `tracetcpinfo` compile flag) is still the right tool.
+- **Vote diffusion.** The log captures EB body arrivals and
+  certification outcomes, not vote arrivals. The certification-timing
+  budget's second leg — 450 votes reaching the certifying producer
+  within the 7 s deadline — needs separate per-vote instrumentation;
+  without it a failed round can't be attributed (body-late vs
+  votes-late vs vote head-of-line-blocked behind bulk). See
+  [`leios-testnet.md`'s vote-diffusion section](leios-testnet.md#vote-diffusion-head-of-line-blocking-and-praos-priority).
+- **Closure coverage.** The log as specified records EB *body*
+  arrival; the safety-binding question is *closure* completion (the
+  up-to-12 MB tx set). Add a closure-complete timestamp per node per
+  EB — see
+  [`leios-conditional-diffusion.md`'s closure-coverage section](leios-conditional-diffusion.md#closure-coverage).
 - **Multi-round feedback dynamics.** Yves's formula and this
   measurement are single-round. Cascading effects across consecutive
   rounds (gap 4) need a distinct multi-round analysis.

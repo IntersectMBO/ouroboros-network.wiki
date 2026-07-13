@@ -5,10 +5,14 @@
 Leveraging DeltaQ tracing mechanism (including the proposed
 `TraceRecvBurstSDU`):
 
-- Aggregated `TraceRecvDeltaQSample` events (one per peer per protocol per
-  ~10 s) is cheap: a ~100-node testnet with ~60 peers each gives you ~600
-  samples/sec cluster-wide, order-of-megabytes/day. Trivial for
-  InfluxDB/Timescale/Prometheus.
+- Aggregated `TraceRecvDeltaQSample` events (one per peer *connection*
+  per ~10 s — protocol-mixed today, since the per-protocol split is the
+  unimplemented Shape B in `track.md`; `estBurstS` rides on this same
+  mixed sample): a ~100-node testnet with ~60 peers each gives you
+  ~600 samples/sec cluster-wide, ~8 GB/day at ~150 B/sample (see the
+  Shape-B projection under "Production cost" for the per-protocol
+  multiplier). Shippable to Timescale/Influx or S3+Parquet; Prometheus
+  would strain at this cardinality.
 - Raw `TraceRecvDeltaQObservation` and `TraceRecvBurstSDU` events are far
   higher volume (per-SDU). Ship them selectively — only enable for a subset of
   nodes, or during measurement windows — and land them in S3 as Parquet for
@@ -79,7 +83,7 @@ grouped by the same three tiers used in
 | Mathis-vs-CUBIC choice (`report.md:1046-1173`) | `TraceTCPInfo` `tcpi_snd_cwnd` trace picks the actual growth law | Rationale-doc assumption |
 | `long_hop_owd` (currently 134 ms) | Empirical p95 of `PeerRTT` binned by peer geography | Rationale-doc assumption |
 | rwnd-vs-cwnd binding (§5.4 caveat 1) | `min(tcpi_snd_cwnd, tcpi_rcv_space)` reveals which is the actual limit | Rationale-doc assumption |
-| BlockFetch per-peer byte watermarks (`calculatePeerFetchInFlightLimits`) | Empirical `PeerGSV` from the branch's window; cross-check via `tcpi_delivery_rate × tcpi_rtt` on Linux | Node-implementation constant |
+| BlockFetch per-peer byte watermarks (`calculatePeerFetchInFlightLimits`) | Empirical `PeerGSV` from the branch's window; cross-check via `tcpi_delivery_rate × tcpi_rtt` on Linux (field not yet in the `TCPInfo/Linux.hsc` binding — small addition) | Node-implementation constant |
 | SPO tuning guidance (MSS, IW10, congestion-control choice) | `TraceTCPInfo` per-connection deltas from expected defaults | Node-implementation constant (ops guidance, not spec) |
 
 TCPInfo-fed rows are **Linux-only, testnet / design-phase only** (see the
@@ -160,6 +164,15 @@ For the Leios use case specifically:
      each getting a chunk; it slow-lorises its assigned chunk.
      Directly tests the memo's key adversarial concern about
      block-completion under partial-peer failure.
+   - *Targeted release to voters (T22)*: an adversarial producer
+     serves the EB body/closure only to a configured subset of
+     committee voters — just enough to certify — and to no other
+     node. Certification succeeds while the rest of the mesh has
+     received nothing from the producer; $\hat{F}$ restricted to the
+     non-voter nodes is then a direct empirical $G_{\text{adv}}$ (see
+     [`leios-conditional-diffusion.md`'s adversarial-diffusion section](leios-conditional-diffusion.md#adversarial-diffusion-and-the-g-adv-counterpart)).
+     Tests the CIP's $L_{\text{diff}}$ backstop: whether the >25%
+     honest holders can re-diffuse 12 MB to everyone within 7 s.
    - *Topology-induced peer concentration* (non-adversarial but
      shares the measurement path): configure a sub-mesh with a
      stake-concentrated "dense" region and a sparse region with
@@ -190,18 +203,21 @@ Similarly, the **IOG benchmarking cluster** that runs `network-benchmark`
 topologies is a natural fit — it's already designed to run cross-continental
 Cardano nodes under controlled load.
 
-## The short answer
+## Bottom line, and the rest of this document
 
-Yes, a real cross-continental testnet is the right validation vehicle,
+A real cross-continental testnet is the right validation vehicle,
 especially for parameter-driving Leios. The traces are already collectible
 via the existing `cardano-tracer` infrastructure. Combining testnet
 measurement with a controlled `tc netem` microbench gives you both the
 *inputs* (empirical RTT/S distributions on real paths) and the
 *falsification* (does Mathis or CUBIC fit at known p) that the report
 currently lacks. The main gaps are (a) adversarial-path coverage — pure-AWS
-meshes under-represent the tail, and (b) the `MiniProtocolNum` enrichment
-needing to be on the deployed nodes if you want to test the 1-hop
-pre-diffusion assumption. Neither is a fundamental obstacle.
+meshes under-represent the tail, and (b) getting the branch's per-protocol
+transport signals — `estBurstS` and matched RTT — onto the deployed nodes
+for a *direct* reading of tx-submission transport health (the 1-hop
+pre-diffusion test's transport axis; without them it is an external-consumer
+reconstruction, per [`leios-main-vs-branch.md`](leios-main-vs-branch.md)).
+Neither is a fundamental obstacle.
 
 That covers the validation-and-parameter-driving frame. The rest of this
 document covers three topics that don't fit inside that frame:
@@ -239,9 +255,15 @@ SDU rate across all connections. The branch layers on:
 - **Cookie match (ingress).** `PSQ.atMostView` per received SDU:
   matched-echo lookup + age-out of expired cookies in one operation.
   O(log n) where n = outstanding sends.
-- **Per-protocol StatsA lookup.** `Map MiniProtocolNum` around the
-  existing per-size record structure. Constant-factor increase (~5x
-  for 5 active mini-protocols).
+- **Per-protocol StatsA lookup** *(only if Shape B is implemented —
+  it is not today; the current aggregator keeps a single
+  protocol-mixed `StatsA`).* `Map MiniProtocolNum` around the existing
+  per-size record structure. Note what this does and does *not* cost
+  (see the Shape-B projection below): the hot path barely moves (one
+  `Map.adjust` over ≤7 keys per observation, negligible against the
+  cookie PSQ work); what scales ~5× is resident state and per-period
+  emit work, not per-observation CPU. Not part of the branch's current
+  cost.
 - **Burst tracker.** Single-slot cursor per connection, essentially
   free.
 - **`PeerRTT` t-digest update.** O(log δ) per matched echo, δ = 100.
@@ -250,15 +272,49 @@ SDU rate across all connections. The branch layers on:
 
 The per-SDU addition is roughly a doubling of main's existing DeltaQ
 work. Storage per connection: a few kB for the t-digest, a few kB for
-the per-protocol StatsA state, plus the cookie PSQ (capped at a few
-thousand outstanding × ~8 B ≈ tens of kB).
+the (single, protocol-mixed) StatsA state, plus the cookie PSQ (capped
+at a few thousand outstanding — see the memory note below).
 
 Rough arithmetic for a heavily-loaded public relay (500+ connections,
 ~10 k SDUs/s aggregate, ~5–10 µs of DeltaQ work per SDU): **5–15% of
-a core** and **15–30 MB of cookie PSQ storage**. Not catastrophic in
-isolation, but additive with everything else on the node — and the
-kind of overhead current Cardano practice explicitly refuses to pay
-in the block-fetch decision path.
+a core** (unbenchmarked estimate — flagged for measurement) and cookie
+PSQ storage of ~100–250 MB worst-case at the 4096-cap (≈ 4096 entries
+× ~60–120 B boxed × 500 connections; per-entry size and CPU cost are
+estimates, pending benchmarking).
+Not catastrophic in isolation, but additive with everything
+else on the node — and the kind of overhead current Cardano practice
+explicitly refuses to pay in the block-fetch decision path.
+
+### If Shape B (per-protocol DeltaQ) were implemented
+
+The cost model above is for the *current* single-`StatsA`,
+protocol-mixed aggregator. Shape B (`track.md`) buckets by
+`MiniProtocolNum`, emitting one sample per *active protocol* per
+connection per period instead of one per connection. Its cost
+multiplies by the active-protocol count (≤5 upper bound; 2–4 in
+practice, since not every hot protocol carries traffic on every
+connection in a 10 s window):
+
+| Quantity | Current (single) | Shape B (≤5×) |
+|---|---|---|
+| Sample rate, cluster (100 nodes × ~60 peers) | ~600/s | ~3,000/s |
+| Aggregated-trace volume, cluster (@~150 B) | ~8 GB/day | ~40 GB/day |
+| Resident StatsA state, per connection | ~1–3 kB | ~5–15 kB |
+| StatsA state, per 500-conn relay | ~1.5 MB | ~7.5 MB |
+| Per-observation (hot-path) CPU | baseline | ~unchanged |
+
+The hot path barely moves: one extra `Map.adjust` over ≤7 keys per
+observation, negligible against the cookie PSQ's per-SDU
+`atMostView`. What scales ~5× is resident state and the 0.1 Hz
+per-period emit work (5 regressions + 5 samples instead of 1) — so
+Shape B leaves the "5–15% of a core" ballpark unchanged and multiplies
+sample count, trace volume, and state instead. On the bounded
+measurement nodes (~30–50 connections) it is trivial either way; the
+~40 GB/day aggregated cluster volume is shippable to Timescale/Influx
+or S3+Parquet (Prometheus would strain at the per-connection-per-
+protocol cardinality), and is dwarfed by the raw
+`TraceRecvDeltaQObservation` / `TraceRecvBurstSDU` streams the campaign
+already ships selectively.
 
 ## The tx-submission direction inversion
 
@@ -398,6 +454,70 @@ interacts with the operational safety of the Frame-2 lever. That
 interaction is worth measuring on the testnet before committing to
 any particular mitigation combination in production.
 
+# Measurement validity under load
+
+The whole campaign — and Frame 2 especially — trusts the branch's own
+telemetry. But that telemetry shares a runtime with the workload it
+measures, and several signals degrade *precisely during the
+heavy-round windows that matter most*.
+
+- **Self-inflicted bufferbloat in `PeerRTT`.** RTT cookies are stamped
+  at SDU construction, *before* the blocking socket write (the
+  `Egress.hs` batching comment notes stamping otherwise inflates the
+  samples). So while a node is doing its own bulk egress, its outbound
+  cookies sit behind megabytes of its own queued closure bytes, and
+  the RTT it measures to a peer is inflated by its *own* send-buffer
+  occupancy, not the path. `TCP_NOTSENT_LOWAT` (Linux/Darwin) bounds
+  this by capping the not-yet-sent backlog (gap 17's stack); without
+  it, a node's `PeerRTT` is least trustworthy exactly when it is
+  busiest.
+- **Echo timing is workload-shaped.** A cookie echo rides the peer's
+  *next outbound SDU*; on a quiet reverse path the earliest echo is
+  the next KeepAlive fire (~10 s away). So both the sample rate and
+  the measured value depend on reverse-direction traffic, not just the
+  path.
+- **GC pauses land in the samples.** A multi-second GC pause during
+  12 MB deserialisation/validation is charged to whatever cookie or
+  burst gap straddles it — inflating RTT and depressing `estBurstS`
+  during the busiest rounds.
+- **Sample rate covaries with load.** More traffic → more cookies →
+  more samples; quiet peers contribute few. Cross-peer quantile
+  comparisons inherit the bias.
+- **Mixed-version selection bias.** The cookie fields reinterpret SDU
+  header bytes (see `track.md`); a peer on old code never echoes, so
+  in a partially-upgraded mesh telemetry comes *only* from upgraded
+  peers — which skew toward better-run operators. That biases the very
+  campaign meant to set CIP parameters, and the wire-compatibility /
+  version-negotiation story for the cookie fields is not yet written
+  down.
+
+**The sharp consequence for Frame 2.** A voter comparing its observed
+`PeerRTT.quantile 0.95` against CIP-0164's *assumed* p95 (a path
+OWD/RTT figure) is comparing unlike quantities: the observed value
+embeds its own bufferbloat, peer scheduling, and GC — inflated exactly
+in the stressed windows where the adaptive decision fires. Any Frame-2
+threshold must be calibrated against the *observed* distribution under
+load, not the path assumption, and cross-checked (`PeerRTT` vs
+`tcpi_rtt`, geographic-minimum RTT — the fusion cross-checks in
+[`leios-fetch-scheme.md`](leios-fetch-scheme.md#multi-signal-fusion-for-adversarial-robustness)).
+
+A cheap first-line lever is *quantile selection*. The no-echo and
+GC-pause confounds are sparse and pile up at the *extreme* top of the
+distribution, so reading a somewhat lower quantile (say p85–p90 rather
+than p99) sits below where those artifacts dominate while staying
+tail-sensitive enough to flag real degradation — a deliberate trade of
+a little extreme-tail sensitivity for robustness against the
+contributions we want to exclude. Since `PeerRTT.quantile` takes the
+quantile at read time, the consumer picks that operating point
+directly. This helps the *sparse-outlier* confounds only: sustained
+self-bufferbloat during bulk egress shifts a broader part of the
+distribution (needs `TCP_NOTSENT_LOWAT`), and the mixed-version bias is
+about *which* peers contribute, not one peer's tail.
+
+On the testnet, quantify the bias directly: compare a node's
+self-measured `PeerRTT` against external `ping` / kernel `tcpi_rtt`
+during its own bulk-egress windows versus idle.
+
 # Adaptive Leios via the `PeerRTT` reader view
 
 ## What the reader view actually enables
@@ -506,11 +626,15 @@ ChainSync candidate ordering) that consume `PeerGSV`. So the *pattern* —
 miniprotocol reads network telemetry, adjusts behavior — is not new to
 Cardano. What's new is:
 
-- **Leios's deadlines are tighter.** Praos has a slot budget of 20 s and
-  typically delivers within 1–2 s; a factor of 10 headroom absorbs a lot of
-  RTT variance without behavioral change. Leios's 7 s voter deadline
-  against a 4.4 s modelled long-haul fetch has a factor of ~1.6 headroom.
-  Variance that Praos absorbed silently starts to matter.
+- **Leios's deadlines are tighter.** Praos's *mean* block interval is 20 s
+  (active-slot coefficient 0.05 over 1 s slots), but that is not a
+  per-block diffusion budget — blocks can be one slot apart, and the
+  operative diffusion target is Δ ≈ 5 s. Praos typically delivers within
+  1–2 s, so ~2–3× headroom against Δ. Leios's 7 s voter deadline against a
+  4.4 s modelled long-haul fetch has ~1.6×. Still tighter — but the gap is
+  ~2–3× vs ~1.6×, not 10× vs 1.6×, so the "category shift" is real but
+  milder than a naive slot-interval comparison suggests. Variance that
+  Praos absorbed starts to matter.
 
 - **Certification is atomic.** A slow block in Praos still gets adopted
   eventually; a slow EB simply doesn't certify. There's no "eventually" —
@@ -772,9 +896,17 @@ for the full analysis; the operational recipe is:
   $\hat{F}_{\text{full}\mid C}(14) = \frac{\left|\{j : C_j \text{ AND all arrived by 14 s}\}\right|}{\left|\{j : C_j\}\right|}$.
 
 Yves's formula predicts $\approx 1.000$ at the report's default
-parameters. The testnet gives us an empirical rate. Detection tail
-power: ~30 k EBs per week distinguishes 1.000 from 0.999
-comfortably, 0.999 from 0.99 borderline, 0.99 from 0.9 easily.
+parameters — for the *body-only, honest-case* question. The testnet
+gives us an empirical rate. (Closure coverage and the adversarial
+$G_{\text{adv}}$ case are separate measurements; see
+[`leios-conditional-diffusion.md`](leios-conditional-diffusion.md).)
+Detection tail power: ~30 k EBs/week makes the coarse gradations
+(0.9 / 0.99 / 0.999) all trivially distinguishable; zero observed
+failures bounds the true failure rate at $\lesssim 3/n \approx 10^{-4}$
+(rule of three), resolving $F$ to ~0.9999 — finer needs ~10× more EBs
+per nine, and failure clustering (gap 4) shrinks the effective sample
+(see the tail-power caveat in
+[`leios-conditional-diffusion.md`](leios-conditional-diffusion.md#tail-power-caveat)).
 
 As a by-product, the same data gives:
 
@@ -822,10 +954,15 @@ key axis of the analysis.
 Compute mesh-wide seed-hop rate separately for dense-origin and
 sparse-origin rounds:
 
-- $c_D$ = fraction of dense-origin rounds where most of the mesh
-  had seed-hop delivery.
+- $c_D$ = mean mesh-wide seed-hop coverage (fraction of nodes reached
+  by a big-ledger seed) on dense-origin rounds.
 - $c_S$ = same for sparse-origin rounds.
 - Empirical $k = c_S / c_D$.
+
+  (This is the same estimand as in
+  [`leios-fetch-scheme.md`'s appendix](leios-fetch-scheme.md#appendix-analytical-deep-dive-on-churn-induced-peer-correlation)
+  — a per-round-type mesh-wide *coverage fraction*, not a fraction of
+  rounds.)
 
 If $c_D \approx 85\%$ and $c_S \approx 40\%$, then $k \approx 0.47$
 — strong-ish concentration. If $c_S \approx 75\%$, then $k \approx 0.88$
@@ -935,13 +1072,17 @@ This is where DeltaQ trace collection is most valuable, because it can
    LeiosFetch flow to C consumes a large fraction of B's outbound
    interface bandwidth. B's concurrent thin flows on *other*
    connections — tx-submission to D, chain-sync to E, KeepAlive
-   echoes to F — share the interface with the fat flow. Note this
-   is *not* intra-connection head-of-line blocking (the mux is fair
-   at the SDU level, so tx-submission on the B↔C connection
-   interleaves with LeiosFetch SDUs, not queues behind them). It's
-   inter-connection competition for B's shared network interface,
-   which degrades the thin flows only if the interface is genuinely
-   saturated. Detecting this can go via cross-node correlation or
+   echoes to F — share the interface with the fat flow. This is a
+   *distinct* mechanism from the intra-connection head-of-line
+   blocking covered in
+   [Vote diffusion, head-of-line blocking, and Praos priority](#vote-diffusion-head-of-line-blocking-and-praos-priority)
+   below: SDU-level round-robin keeps *scheduling into* the bearer
+   fair, but bytes still couple *below* the mux (batching, kernel
+   send buffer, TCP loss-recovery, reply ordering) on any *single*
+   shared connection. The concern *here* is different again —
+   inter-connection competition for B's shared network *interface*
+   across its many connections, which degrades the thin flows only
+   if the interface is genuinely saturated. Detecting this can go via cross-node correlation or
    local self-monitoring at B, using different signals:
 
    - *Cross-node.* `estBurstS` is receiver-side — each of B's peers
@@ -1101,7 +1242,12 @@ instrumentation.
 - *Mempool depth trajectory across consecutive-failure runs.*
   Does depth grow monotonically during a failure sequence, or
   does it stabilize? Unbounded growth signals the runaway. From
-  the mempool-measurements dataset.
+  the mempool-measurements dataset. Note that dataset already
+  carries a static hint of the load→π₁ coupling this cascade
+  depends on: its us-east-2 node shows π₁ ≈ 0.44 at >85%
+  utilisation versus ≈ 0.06 at low load — i.e. cache-miss rate
+  (and hence per-round closure-fetch cost) climbs sharply with
+  utilisation, exactly the feedback direction the runaway needs.
 
 **Quantifying TxCache's role.** Splits the retry-cost savings
 attributable to TxCache from other sources.
@@ -1210,11 +1356,14 @@ validation campaign above:
 ### Two limits you can't get past
 
 1. **Tail estimation.** The report's most stressed predictions are
-   p99/p99.9 events. A week-long testnet with ~100 nodes running Leios at
-   1 EB/20s gives ~30k EBs. That's plenty for p95, borderline for p99,
-   thin for p99.9. Some conclusions in the report about rare-event
-   certification failure will remain paper-only unless you run longer or
-   with more nodes.
+   rare-event certification failures. A week-long testnet with ~100
+   nodes at 1 EB/20 s gives ~30 k certified EBs; with zero failures
+   observed that bounds the failure rate at $\lesssim 10^{-4}$ (rule of
+   three), so the campaign resolves $F_{\text{full}\mid C}$ to ~0.9999.
+   Rarer events (a $10^{-5}$ failure rate is ~0.3 expected
+   failures/week) stay paper-only unless you run longer or with more
+   nodes — and failure clustering (gap 4) shrinks the effective sample
+   further.
 
 2. **Testnet vs mainnet mesh topology.** Even if you match the number of
    nodes and regions, real SPO topology has network-of-network effects
@@ -1236,3 +1385,121 @@ blended diffusion specifically, you also need a way to force pre-diffusion
 to fail on the testnet. The report's static-scalar α becomes a measurable
 time series once you're collecting traces this way, which is a meaningful
 qualitative upgrade to the analysis.
+
+# Vote diffusion, head-of-line blocking, and Praos priority
+
+The validation campaign as described logs EB body arrivals and
+certification outcomes but not *votes*, and the report models no vote
+traffic at all (votes enter only through the sortition math). That
+leaves a hole: when certification fails or lags on the testnet, we
+cannot attribute it — was the EB body late to voters, were the votes
+late back to the certifying producer, or were votes stuck behind bulk
+on a shared bearer? This section adds the vote-path measurement and
+the intra-connection head-of-line story it depends on. It is the
+measurement counterpart to
+[`leios-report-gaps.md` gap 17](leios-report-gaps.md#17-praos-over-leios-prioritization-and-intra-connection-head-of-line-blocking).
+
+## Why votes need their own instrumentation
+
+The 7 s voter deadline (`3·L_hdr + L_vote`) and the 450-of-600 quorum
+are a *round-trip* budget: the EB body must reach voters, they must
+validate and vote, and 450 votes must reach the certifying producer —
+all inside the window. Yves's $F_{\text{full}\mid C}$ measures only
+the first leg (body arrival at all nodes). Votes are their own network
+traffic — diffused via LeiosNotify offers + LeiosFetch
+`MsgLeiosVotesRequest` / `MsgLeiosVoteDelivery`, small and
+latency-critical — and they share bearers with the 12 MB closure
+flows. Add per-vote arrival logging: `(election_id, voter, node, ts)`
+from the LeiosNotify/LeiosFetch trace stream, so the vote-diffusion
+CDF becomes a first-class measured object alongside the body CDF.
+Cheap (votes are small, the trace points exist), and it closes the
+other half of the certification-timing budget so a failed round is
+attributable rather than merely counted.
+
+## The intra-connection head-of-line couplings
+
+The mux's SDU-level round-robin is often summarised as "mini-protocols
+can't block each other on a connection". That is true only of
+*scheduling into* the bearer. Below and after that point, four
+couplings still head-of-line block latency-critical traffic (votes,
+Praos headers) behind a 12 MB closure on a *shared* connection:
+
+1. **Egress batching.** `buildBatch` submits up to `batchSize`
+   (128 kB, or 100 SDUs) per `writeMany`; an SDU arriving mid-batch
+   waits behind the whole write. Within a batch protocols interleave
+   fairly — the SDU that didn't fit is the one that waits — and the
+   batch size can be tuned down if this dwell is material.
+2. **Socket send-buffer FIFO.** The egress thread issues a blocking
+   `sendAll`/`sendMany`; with kernel `wmem` autotuned to MB scale on
+   high-BDP paths, a small SDU written "fairly" still sits behind
+   megabytes of already-queued closure bytes, draining at path rate
+   (hundreds of ms to seconds). `TCP_NOTSENT_LOWAT` (Linux/Darwin,
+   precedented — Nick's mininet test-bed sets it at 512 kB) caps the
+   *not-yet-sent* backlog the kernel accepts before blocking the
+   writer, cutting the dwell from "wmem ÷ path rate" toward
+   "≈ one BDP ÷ path rate". Costs: the egress thread wakes more often,
+   and the cap must stay ≳ BDP to keep the pipe full. Worth exposing
+   as a bearer option (default off, recommended for Leios bulk
+   connections).
+3. **TCP loss-recovery.** In-order delivery stalls *every*
+   mini-protocol on the connection for ~RTT (fast retransmit) up to an
+   RTO on a single loss. A 12 MB closure is ~8,600 packets; at
+   p = 1e-4 that is ~0.9 expected loss events per transfer (~9 at the
+   1e-3 evening-peak rate), so roughly one such stall per closure per
+   connection at baseline loss. Crucial nuance: two LeiosFetch
+   instances on the *same* connection (below) escape reply-ordering
+   HOL but **not** this coupling — only a *separate connection* does.
+   `NOTSENT_LOWAT` doesn't help here either; it's a delivery-side, not
+   a queue-ahead, stall.
+4. **Intra-protocol reply ordering (the one the CIP flags).**
+   typed-protocols' granular states force a LeiosFetch server to reply
+   in request order, so a vote reply queued behind a 12 MB closure
+   reply in the *same* LeiosFetch instance is head-of-line blocked —
+   "threatening freshest-first delivery or even motivating inflations
+   of L_vote and/or L_diff" (CIP-0164:1436-1439).
+
+## Two-instance LeiosFetch: measure the mitigation
+
+The CIP's own suggested fix for coupling (4) (CIP-0164:1439-1443):
+"run two instances of LeiosFetch and reserve one for requests that are
+small and urgent (e.g. small blocks, a few missing transactions, or
+perhaps any vote); the existing infrastructure would naturally
+interleave those with the larger and/or less urgent requests." That
+last clause *is* the mux — the SDU round-robin (WFQ on the perf branch,
+below) interleaves the two instances so the small/urgent instance's
+SDUs are never stuck behind the bulk instance's replies. This is a
+protocol-structure problem whose solution is a mux-scheduling
+arrangement, so it sits squarely in this repo's scope.
+
+The experiment (needs the vote-path log above): deploy both
+arrangements — single-instance LeiosFetch vs two-instance — and
+measure vote-arrival latency at the certifying producer under heavy
+closure load. Prediction: single-instance shows vote replies tailing
+behind 12 MB closure replies (a bimodal vote-latency distribution,
+the slow mode aligned with concurrent closure fetches);
+two-instance flattens it. A clean, self-contained validation of a CIP
+recommendation using this branch's machinery. Note the split fixes
+reply-ordering (4) but not loss-coupling (3) — for that the urgent
+instance must be on a separate connection.
+
+## Composing with mux WFQ
+
+Scheduling *between* the two instances (and between Leios and Praos
+generally) is what the `origin/mw/mux-single-peer-performance` branch
+(merged PR #5351) adds to the mux: weighted fair queuing over egress
+queues, plus a per-protocol burst token bucket. WFQ's
+proportional-share semantics maps directly onto the CIP's *tolerant*
+("does not need to be perfectly strict", CIP-0164:1187-1209)
+Praos-over-Leios priority — strict priority would risk starving Leios
+entirely; weights don't. The full priority stack is therefore:
+WFQ (scheduling between protocols/instances) + two-instance LeiosFetch
+or experimental typed-protocols server-side reordering (reply
+ordering) + `NOTSENT_LOWAT` (kernel buffer, coupling 2) + connection
+separation for the most latency-critical traffic (loss coupling 3).
+One open design question for WFQ: the certified-EB *urgency inversion*
+(a certified EB becomes as urgent as the RB it blocks,
+CIP-0164:1193-1198) makes the right weight *time-varying*, so either
+weights must be runtime-adjustable per protocol instance, or urgent
+certified-EB fetches go on the high-weight instance. See
+[`leios-report-gaps.md` gap 17](leios-report-gaps.md#17-praos-over-leios-prioritization-and-intra-connection-head-of-line-blocking)
+for the gap framing; none of these pieces is merged to `main` yet.

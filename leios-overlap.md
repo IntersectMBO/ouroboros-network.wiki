@@ -39,11 +39,16 @@ congestion-control regime). It says so directly in Recommendation 5
 > - End-to-end packet loss on intercontinental SPO paths (currently $p = 10^{-4}$)
 > - Effective receive-window autotuning state for typical SPO connections
 
+(The report's Rec 5 labels 268 ms as *one-way*, but 268 ms is the
+*round-trip* figure from the Praos paper — the long-haul one-way delay
+is 134 ms. §4.2 and this document use 134 ms OWD / 268 ms RTT
+consistently; the Rec 5 wording is a source-side slip.)
+
 The correspondence to what our tracing provides:
 
 | Leios-report input | What the report currently uses | What our machinery gives |
 |---|---|---|
-| Per-mini-protocol delivery time (§4.3 assumption that tx-submission has pre-diffused) | Assumed | Per-mini-protocol DeltaQ trace bucketing (`track.md` Appendix A shape B) makes tx-submission's actual diffusion latency a first-class observation |
+| Per-mini-protocol delivery time (§4.3 assumption that tx-submission has pre-diffused) | Assumed | Per-mini-protocol DeltaQ trace bucketing (`track.md` Appendix A shape B — *proposed, not yet implemented; the aggregator is protocol-mixed today*) *would* make tx-submission's actual diffusion latency a first-class observation. Per-protocol *throughput* is separately derivable today from the per-mini-protocol `ChannelTrace` counters |
 | Steady-state throughput per connection | Mathis vs CUBIC formulae over assumed $p = 10^{-4}$ | `estBurstS` from response bursts — a direct in-band throughput reading, independent of `p` and of which cwnd law is actually running; cross-checked by plain per-protocol throughput counters from `TraceChannelSendStart` / `TraceChannelRecvEnd` |
 | Loss rate & effective rwnd state (Recommendation 5 items 2 & 3) | Assumed $p = 10^{-4}$; rwnd autotuning state not modelled at all | `TraceTCPInfo` kernel scrape (`tcpi_retrans`, `tcpi_lost`, `tcpi_snd_cwnd`, `tcpi_advmss`, `tcpi_rcv_space`) — direct kernel telemetry; Linux-only, so testnet / design-time only (see Frame 1 subsection below) |
 | RTT distribution (short / medium / long) | 12 / 69 / 268 ms from Praos paper Table 1 | Empirical per-peer RTT CDF from `PeerRTT.quantile`; per-hop bucketing derivable from peer address |
@@ -144,7 +149,9 @@ tcpi_rcv_space)` shows how often connections are actually rwnd-limited;
 **Node-implementation constants.**  The BlockFetch per-peer byte
 watermarks in `calculatePeerFetchInFlightLimits` are derived from
 `PeerGSV`; if measured `tcpi_delivery_rate × tcpi_rtt` contradicts them
-systematically, the constants warrant retuning. Not a spec change — a
+systematically, the constants warrant retuning. (`tcpi_delivery_rate`
+is not in the current `TCPInfo/Linux.hsc` binding — a small addition
+when this cross-check is wanted.) Not a spec change — a
 code change. SPO operational tuning guidance (MSS, IW10, TCP
 congestion-control choice, rwnd autotuning defaults) is similarly
 informed downstream.
@@ -206,7 +213,7 @@ plus local queue state can:
   deadline" trigger rather than a static threshold.
 
 **Peer-selection & churn.**  Currently `PeerGSV` is derived from
-KeepAlive samples at ~5 s cadence. The branch's per-connection matched
+KeepAlive samples at ~10 s cadence. The branch's per-connection matched
 RTT samples update on every response, spanning all mini-protocols. This
 lets `PeerGSV` respond seconds faster to degradation, and lets a peer be
 demoted when its measured RTT drifts significantly from the handshake

@@ -67,8 +67,11 @@ recommendations:
 
 - **High-latency / big-ledger peers** — one large request per peer,
   no hedging. Rationale: high-latency + wide-BDP paths need a single
-  large request to reach steady-state throughput. Chunking here hurts
-  because each chunk pays a fresh slow-start climb.
+  large request to reach steady-state throughput. Serial small
+  requests hurt because they stall a wide-BDP path between chunks
+  (request-response RTT gaps and application-limited growth) rather
+  than filling it with one continuous transfer — not, on a persistent
+  connection, a fresh slow-start per chunk.
 - **Low-latency / NBL peers** — small chunks (32–64 kB), hedged
   across many peers, tight timeouts. Rationale: chunking a payload
   across many low-BDP paths shrinks the loss-induced right tail.
@@ -76,20 +79,31 @@ recommendations:
 The appendix maps big-ledger → high-latency and NBL → low-latency as
 a proxy, simplifying the classifier.
 
-**Seed-node arithmetic.** If 25% of stake is honest committee-holding
-"seed nodes" that have the EB $L_{\text{diff}} = 7$ s before cert,
-and each node has 5 big-ledger peers sampled from the top-90% stake:
+**Seed-node arithmetic (our development, not stated in the written
+memo).** The memo argues coverage *qualitatively* — "as long as at
+least one node in each neighborhood happens to utilize one of its
+high-latency peers promptly and fully, then the whole neighborhood
+benefits", and big-ledger peers are "likely to be honest". The
+quantitative seed-node model below is a development of that idea
+(Nick's, expanded in later discussion); the memo itself cites no
+coverage percentage and contains no seed terminology. We carry it
+here because the argument is sound and is the moral successor to the
+memo's neighborhood claim.
+
+Take 25% of stake as honest committee-holding "seed nodes" that
+possess (and have validated) the EB by the voter deadline
+($3L_{\text{hdr}} + L_{\text{vote}} = 7$ s), with each node drawing
+5 big-ledger peers from the top-90% stake pool:
 
 - Per-connection success rate: $25/90 \approx 27.7\%$ (25% of stake
   is honest committee, sampled from the top-90% stake pool).
 - Per-node probability of being connected to at least one seed:
   $1 - (1 - 0.277)^5 \approx 80\%$.
-- The memo cites 76.2% using raw 25% (ignoring the 90% top-stake
-  pool normalisation); with the 27.7% per-connection rate it's
-  ~80%. The 76.2% is slightly pessimistic; ~80% is slightly
-  optimistic. Both are within the uncertainty of adjacent
-  assumptions (peer independence, adversary influence on seed
-  selection).
+- A raw-25% version (not normalising for the top-90% pool) gives
+  $1 - (1 - 0.25)^5 \approx 76.2\%$. The 76.2% is slightly
+  pessimistic; ~80% is slightly optimistic. Both are within the
+  uncertainty of adjacent assumptions (peer independence, adversary
+  influence on seed selection).
 - Either way, ~76–80% of nodes should get the whole EB in "one hop"
   from a well-connected honest big-ledger peer.
 
@@ -108,7 +122,8 @@ The remaining ~24% orphan nodes rely on multi-hop diffusion.
   P99 from 6.72 s to 1.65 s — a 75% reduction (from
   `parallel-chunking-results.md`; tcp-estimator sim used 12.5 MB —
   the ~4% delta from Leios's 12 MB doesn't move the numbers
-  meaningfully).
+  meaningfully). These figures carry model caveats — see
+  [Validity caveats on the tcp-estimator numbers](#validity-caveats-on-the-tcp-estimator-numbers).
 - **The seed-node math is elegant.** Under the simplifying
   assumption that the 5 big-ledger peer draws are independent,
   ~76% one-hop coverage is a strong baseline for the memo's core
@@ -162,10 +177,12 @@ The remaining ~24% orphan nodes rely on multi-hop diffusion.
    report's default assumptions. p directly measurable via
    TCPInfo; the resource story measurable via receive-buffer
    high-watermarks.
-4. **Slow-start floor is invariant to chunking.** See the deep-dive
-   section below. At high RTT (250 ms+), chunking's relative gain
-   caps around 60–65% because the floor becomes a large fraction of
-   the unavoidable component of P99.
+4. **Slow-start floor shrinks only weakly (logarithmically) with
+   chunking.** See the deep-dive section below. Parallel chunking
+   lowers the per-chunk floor via the $\log(N/n)$ term, but the RTT
+   factor is irreducible, so at high RTT (250 ms+) the floor stays a
+   large fraction of P99 and chunking's relative gain caps around
+   60–65%.
 5. **The two-channel race is under-specified.** The appendix has
    TODOs on "send a cancel to the big-ledger peer" when NBL delivers
    first, and vice versa. Without concrete cancellation semantics,
@@ -239,7 +256,11 @@ Yves's $F_{\text{full}\mid C}$:
   scheme's G — plug the scheme-specific G into Yves's formula.
   Expected result: with 76% seed-hop coverage in 1–3 s and NBL
   chunked catching the remaining 24% in ~1.6 s,
-  $F_{\text{full}\mid C}(14)$ should be ≈ 1.000 comfortably.
+  $F_{\text{full}\mid C}(14)$ should be ≈ 1.000 comfortably — but this
+  is the *body-only, honest-case* figure. The scheme's real test is
+  closure coverage and the adversarial $G_{\text{adv}}$ case (T22),
+  where the two-channel race and seed honesty actually bind (see
+  [`leios-conditional-diffusion.md`](leios-conditional-diffusion.md)).
 - The *empirical* $F_{\text{full}\mid C}$ from the testnet campaign
   directly validates or falsifies that. If the scheme delivers what
   it claims, $F_{\text{full}\mid C}$ should improve relative to the
@@ -537,8 +558,8 @@ the sparse region's stake weight). Under the churn tendency:
 
 Weighted mesh-wide average, illustratively with $\beta = 0.15$:
 $0.85 \cdot 0.88 + 0.15 \cdot 0.20 \approx 0.78$. Close to the
-memo's 76% headline — but the mesh-wide average hides a bimodal
-per-round distribution.
+~76% seed-coverage figure above — but the mesh-wide average hides a
+bimodal per-round distribution.
 
 **The important structural feature: asymmetry across block-origins,
 not across nodes.** Per-node orphan-status is approximately
@@ -820,9 +841,23 @@ without a concrete protocol proposal.
 
 ### Where the branch's machinery is decisive
 
-All eight incremental improvements depend on the branch's mux
-telemetry (some also on Linux-only TCPInfo or peer-metadata
-lookups):
+**Prerequisite status (important).** Several improvements below cite
+`estBurstS` as a live, per-peer, per-protocol, sub-second sensor. It
+is not that today: `estBurstS` is emitted on the same ~10 s
+`TraceRecvDeltaQSample` cadence, is *per-connection and
+protocol-mixed* (the per-protocol split is the unimplemented Shape B
+in `track.md`), and has **no STM reader view** — only `PeerRTT` is
+exposed to running mini-protocols. So #2/#3/#6/#7 as described are
+gated on three build items: (a) the per-protocol `StatsA` split
+(Shape B), (b) an `estBurstS` reader view analogous to `PeerRTT`, and
+(c) a tighter sampling cadence for active fetches. These are
+straightforward extensions of existing machinery, but they are TODOs,
+not shipped capabilities — treat the improvements as a design that the
+branch *enables*, not one it currently supports out of the box.
+
+With that caveat, all eight incremental improvements depend on the
+branch's mux telemetry (some also on Linux-only TCPInfo or
+peer-metadata lookups):
 
 - **#1** needs `PeerRTT.quantile` — direct output of the cookie-echo
   scheme.
@@ -842,10 +877,12 @@ lookups):
   orthogonal to mux telemetry), plus historical `estBurstS` from #7
   for the performance component of the split.
 
-Without the branch's machinery, none of the eight are implementable
-in the way described. This is a concrete case where the observability
-work unlocks specific protocol-design improvements that the memo's
-static scheme can't achieve.
+Without the branch's machinery (plus the per-protocol split, reader
+view, and cadence prerequisites noted above), none of the eight are
+implementable in the way described. This is a concrete case where the
+observability work unlocks specific protocol-design improvements that
+the memo's static scheme can't achieve — though the unlocking is
+partly prospective, gated on the prerequisites, not all present today.
 
 ### Suggested experimental design
 
@@ -883,6 +920,20 @@ Alternative B is warranted.
   vetted.** If NBL peers share bottleneck failures with big-ledger
   peers (same ISP path, same regional bottleneck), the parallel-race
   gains are less than the model suggests.
+- **Receiver-downlink self-contention is a distinct, unmodelled
+  cost.** The independence caveat above is about the *sender* side
+  (shared upstream bottlenecks). Even with fully independent senders,
+  the big-ledger 12 MB single-shot and the 20 NBL chunk streams all
+  arrive at the *same receiver's downlink*. Below the receiver's
+  aggregate line rate the hedge slows *both* channels — the parallel
+  race the scheme relies on degrades into self-competition at the
+  receiver. The memo's waste accounting is entirely sender-side
+  (egress bytes) and never asks whether the racing channels contend at
+  the receiver. Relatedly, the memo's ≥12 MB receive buffer for the
+  big-ledger single-shot is a bufferbloat source for the thin
+  protocols co-multiplexed on that connection. Measurable as
+  receiver-side `estBurstS` across the concurrent channels during a
+  fetch.
 - **The seed-node coverage is 76% marginal, not 76% joint per
   round.** The 76% is a per-node probability (Marginal prop: any given node is
   covered by a seed on any given round). The 24% orphan set on a
@@ -1001,9 +1052,12 @@ Every TCP file transfer's wall-clock time decomposes into two parts:
   initial value (typically 10 MSS = 14 kB) up to whatever's needed
   to fit the payload. This grows by doublings each RTT:
   $$T_{\text{floor}} \approx \lceil \log_2(N/n / W_0) \rceil \cdot \text{RTT}$$
-  where $N/n$ is per-chunk bytes and $W_0$ is initial cwnd. **This
-  is linear in RTT** and can't be shortened by chunking, redundancy,
-  or any application-layer trick.
+  where $N/n$ is per-chunk bytes and $W_0$ is initial cwnd. **This is
+  linear in RTT**; chunking shortens it only through the $\log(N/n)$
+  term — more (parallel) chunks mean a smaller per-chunk payload and
+  thus fewer doublings, a weak logarithmic reduction — while the RTT
+  factor itself is irreducible by chunking, redundancy, or any
+  application-layer trick.
 - **Loss-induced tail** — extra time from packet losses triggering
   fast retransmit, congestion avoidance, or worse. At loss rate p,
   the expected number of losses per transfer is $p \cdot N/n$; the
@@ -1058,10 +1112,15 @@ from a different peer, all racing simultaneously. This must not be
 confused with *serial* small-chunk requests to one peer.
 
 **Serial chunks on one peer** — request 32 × 400 kB from a single
-high-latency peer, sequentially. Each chunk pays a fresh slow-start
-ramp; the sender's TCP goes application-limited between chunks. This
-is what the memo forbids in "requests to a high-latency peer should
-request as much (useful) data as possible" — correctly, because
+high-latency peer, sequentially. The sender's TCP goes
+application-limited between chunks: each chunk incurs a
+request-response RTT gap that leaves a wide-BDP pipe underfilled, so
+the path never reaches steady state. (On one persistent connection
+cwnd *persists* across chunks — it is not a fresh slow-start each
+time — unless an inter-chunk gap exceeds the RFC 7661 idle threshold,
+which resets it.) This is what the memo forbids in "requests to a
+high-latency peer should request as much (useful) data as possible" —
+correctly, because
 serial small chunks on a high-BDP peer are wall-clock disaster.
 
 **Parallel chunks across many high-latency peers** — request each
@@ -1169,6 +1228,37 @@ quantify the trade-off directly.
   losses) each concentrate runs at a tight time value. Chunking
   amplifies the step structure. Real-world measurements should show
   a matching staircase; if not, the model is wrong.
+
+### Validity caveats on the tcp-estimator numbers
+
+The 6.72 s → 1.65 s figures (and the RTT sweep) come from the
+tcp-estimator Monte Carlo (`io/estimator`). Its model has limits that
+should travel with the numbers:
+
+- **No loss-recovery time.** A loss only reshapes cwnd for the next
+  round — no RTO, no retransmit stall, no head-of-line delay. Real
+  P99 tails are often RTO-dominated, so the modelled *absolute* times
+  are best-case. (Chunking is a tail-shrinker, so its *relative*
+  benefit is if anything understated — but don't read the absolute
+  completion times as realistic.)
+- **i.i.d. Bernoulli loss only.** Every published table uses
+  per-packet independent loss; a Gilbert-Elliott bursty model exists
+  in the code but is unused. Real loss is bursty and correlated.
+- **Chunk independence is analytic, not simulated.** The whole-file
+  CDF is $F_{\text{chunk}}^{\,n}$ (i.i.d. max), so shared-bottleneck
+  correlation between chunks — the receiver-downlink case above, or
+  common upstream loss — is not modelled; it would fatten the tail and
+  erode the chunking gain.
+- **Single flow, exogenous constant p, one RNG seed per table row.**
+  No competing flows, no self-induced congestion; row point-estimates
+  are single-seed (a stability tool mitigates, but the tables are not
+  multi-seed).
+- **Low-p conditional reduction is ~5×**, not the ~10× first reported
+  (retracted in-doc).
+
+The right falsification hook is the staircase CDF above; the
+resolution for the correlated-loss and shared-bottleneck limits is to
+measure per-hop completion on the testnet rather than trust the sim.
 
 ## Appendix: Analytical deep dive on churn-induced peer correlation
 

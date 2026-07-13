@@ -229,8 +229,9 @@ TCP behaviour characterisation.
 The report's Recommendation 5 asks for empirical SPO-path
 measurements. It does not address whether the required instrumentation
 can run at production scale. If measuring the mesh requires machinery
-that itself costs 5–15% of a CPU core per relay, the "just measure it"
-prescription is understated.
+that itself costs an estimated 5–15% of a CPU core per relay
+(unbenchmarked — flagged for measurement in `leios-testnet.md`), the
+"just measure it" prescription is understated.
 
 **Why it matters.** Frame 2 (runtime-adaptive) depends on production
 nodes running the same telemetry Frame 1 uses on measurement nodes.
@@ -354,7 +355,7 @@ is concerned, because the required signals aren't specified.
 
 **What could close it.** CIP-0164 explicitly enumerates required
 observations (e.g., "implementations MUST expose per-peer RTT
-quantiles at 5 s cadence"). This overlaps heavily with gap #11.
+quantiles at 10 s cadence"). This overlaps heavily with gap #11.
 
 ### 14. Fallback behaviour when adaptive machinery is unavailable
 
@@ -424,6 +425,160 @@ genuinely operator-optional; everything on it is protocol-critical.
 
 ---
 
+### 17. Praos-over-Leios prioritization and intra-connection head-of-line blocking
+
+*Numbered last, outside the analysis / CIP / meta grouping above,
+because it spans all three families (report / CIP / implementation).*
+
+CIP-0164 requires that the node implementation "prioritize Praos over
+Leios" (CIP:1187-1209), tolerantly ("does not need to be perfectly
+strict"). Three problems sit under that one-line requirement:
+
+- **The report models no contention.** Each fetch is an isolated TCP
+  flow on an otherwise-idle 1 Gbit/s link; Leios bulk competing with
+  Praos RB/header diffusion (and with votes) on shared connections and
+  a shared interface is simply absent from the model.
+- **The CIP specifies the requirement but not the mechanism**, and
+  explicitly flags the hard parts as unsolved: server-side reply
+  reordering, and small-reply/large-reply head-of-line blocking inside
+  LeiosFetch (CIP:1414-1443).
+- **The mux has no priority classes** — egress is fair round-robin at
+  SDU level, with no notion of one connection or protocol outranking
+  another.
+
+"The mux is fair" does not close this: SDU round-robin governs only
+*scheduling into* the bearer. Four couplings still head-of-line block
+latency-critical traffic (votes on the 7 s deadline, Praos headers)
+behind a 12 MB closure on a shared connection — egress batching, the
+FIFO kernel send buffer, TCP loss-recovery (in-order delivery stalls
+*all* mini-protocols on the connection), and typed-protocol reply
+ordering (the one the CIP flags). Full mechanism and measurement recipe
+in
+[`leios-testnet.md`'s "Vote diffusion, head-of-line blocking, and Praos priority"](leios-testnet.md#vote-diffusion-head-of-line-blocking-and-praos-priority).
+
+**Why it matters.** These couplings are how a throughput upgrade
+becomes a Praos-timeliness regression — the failure mode that would
+turn Leios from a win into a consensus problem. The certified-EB
+*urgency inversion* (a certified EB becomes as urgent as the RB it
+blocks, CIP:1193-1198) makes the required priority *dynamic*, not a
+static weight.
+
+**What could close it.** A scheduling stack, most pieces in flight but
+none merged to `main`:
+
+- *WFQ + bursting in the mux* — `origin/mw/mux-single-peer-performance`
+  (merged PR #5351) adds weighted-fair-queuing egress plus a
+  per-protocol burst token bucket; WFQ weights map onto the CIP's
+  tolerant (non-strict) priority. The right primitive; open question is
+  runtime-adjustable weights for the urgency-inversion case.
+- *Reply ordering* — the CIP's two-instance LeiosFetch, or the
+  experimental server-side reordering in typed-protocols.
+- *Kernel buffer* — `TCP_NOTSENT_LOWAT` (Linux/Darwin) for the
+  send-buffer coupling.
+- *Connection separation* — the only escape from the TCP loss-recovery
+  coupling for the most latency-critical traffic.
+
+The gap is that the requirement is specified while the mechanism is
+neither specified (CIP) nor shipped (implementation), and the
+contention is unmodelled (report).
+
+### 18. Round concurrency is the norm, and wasted diffusion is unaccounted
+
+`P_cert` treats rounds as independent Bernoulli trials, and the report
+discusses multi-EB windows only as an edge case. But with exponential
+block gaps (mean 20 s) against a 14 s pipeline,
+$P(\text{gap} < 14\,\text{s}) \approx 1 - e^{-14/20} \approx 0.50$:
+about half of all EB pipelines overlap the next one, and ~50% of
+produced EBs are structurally discarded — this *is* the
+$P_\text{interrupted} \approx 0.503$ that caps $P_\text{cert}$ at
+0.497. Round concurrency and per-round waste are baseline behaviour,
+not corner cases.
+
+**Why it matters.** (a) Concurrent EB pipelines share the mesh, so the
+per-hop-independent-flow assumption (gap 5) and the HOL couplings
+(gap 17) apply *between overlapping rounds*, not just within one.
+(b) On a discarded EB the wasted bytes are specifically its **EB-body
+diffusion and vote traffic** — both carry no persistent value once the
+EB is dropped. The closure transactions are *not* wasted: any fetched
+to fill a cache-miss land in the TxCache and are reused by later EBs
+that reference the same txs. Neither the report nor the CIP quantifies
+this body-plus-vote overhead, yet at ~50% discard it is a large
+constant multiplier on EB-body and vote load specifically — and the
+report models *no* vote traffic as network load at all.
+
+**What could close it.** A multi-round load model (concurrent-pipeline
+bandwidth sharing) plus wasted-diffusion accounting: bytes per round
+split into persistent (closure → TxCache) vs transient (discarded EB
+body + votes). Both are directly measurable — see the round-outcome
+autocorrelation and cascade recipes in
+[`leios-testnet.md`](leios-testnet.md#cascade-to-livelock-bounding-sustained-overload-failure).
+
+### 19. Egress economics and serving incentives are unmodelled
+
+The CIP defines a `q_egress` metric and warns that "at throughput much
+higher than 200 kB/s, network egress can become a significant cost"
+(CIP:2173-2174), yet Leios "does not require any changes to incentives"
+(CIP:1445-1459) — rewards stay block-count-based, with no per-byte
+serving compensation. Baseline per-node egress is ~12 MB / 20 s ≈
+5 Mbps ≈ ~1.6 TB/month (order ~$100+/month at commodity cloud rates);
+big-ledger seed nodes carry a 5–20× multiple (the seed-egress
+corollary in
+[`leios-conditional-diffusion.md`](leios-conditional-diffusion.md#adversarial-diffusion-and-the-g-adv-counterpart)).
+
+**Why it matters.** With no serving incentive, a rational SPO can
+under-serve (rate-limit Leios egress, decline to be a good seed) or
+migrate to cheap-egress providers — both reshape topology
+geographically and *feed the churn-concentration tendency*
+(`leios-fetch-scheme.md` Improvement #8). Egress cost is therefore not
+just an operational line item; it is an incentive-compatibility
+pressure on the very mesh structure the safety analysis assumes.
+
+**What could close it.** A per-node egress cost/budget model as an
+explicit input; a CIP position on whether serving is incentivised,
+mandated, or best-effort. Directly measurable as per-connection
+outbound bytes.
+
+### 20. Catch-up and laggard sync under sustained throughput
+
+At 12 MB / 20 s, chain growth is ~52 GB/day. A node a day behind must
+move ~52 GB from its upstream peers *while live rounds keep consuming
+the same links* — sustained inter-connection contention the per-hop
+model (gap 5) never covers. Freshest-first delivery, prioritising the
+newest EB, structurally *starves* a laggard's older requests; the
+recovery path is `MsgLeiosBlockRangeRequest` (CIP:1322).
+
+**Why it matters.** If syncing consumes a large fraction of mesh
+capacity it competes with live diffusion and can push
+otherwise-healthy nodes into the tail; a node whose sync rate never
+exceeds growth-rate-plus-FFD-starvation is a per-node liveness
+failure. Whether Mithril-class snapshots become *protocol-critical*
+(not merely convenient) at Leios throughput is open.
+
+**What could close it.** A sync-vs-live capacity model; measurement of
+the sustained mesh-capacity fraction a catching-up node consumes; a
+CIP position on bootstrap/snapshot expectations at Leios throughput.
+
+### 21. Ingress-queue sizing under 12 MB replies
+
+Overflowing a per-mini-protocol ingress queue is a protocol violation
+that tears down the whole bearer (`network-mux`'s `Ingress.hs`).
+Ingress limits sized for the Praos era (small blocks, headers, tx
+batches) may not accommodate 12 MB LeiosFetch replies; if they don't,
+heavy rounds produce *correlated* connection-death storms, and the
+reconnect-plus-re-fetch amplifies load exactly when the mesh is
+already stressed — a positive-feedback path adjacent to the livelock
+cascade.
+
+**Why it matters.** A sizing oversight here turns a load spike into a
+connectivity collapse. It is a concrete implementation checklist item
+specified nowhere today.
+
+**What could close it.** Size LeiosFetch ingress limits for the
+maximum closure/EB reply; test teardown behaviour under heavy-round
+load on the testnet.
+
+---
+
 ## Priority ranking
 
 Ranked by leverage — which gap being named would most change how the
@@ -444,13 +599,26 @@ report and CIP evolve:
    baseline is empirically divergent.
 7. **Round-to-round feedback and recovery dynamics** — gap 4. Real
    stability question.
-8. **Per-node interface contention** — gap 5. A real modelling gap.
-9. **Multi-implementation consistency** — gap 13. Future-proofing.
-10. **OS heterogeneity** — gap 6. Fleet reality.
-11. **Explicit uncertainty envelope** — gap 8. Reader-guidance.
-12. **Adversarial-model coverage of network layer** — gap 9. Needed
+8. **Round concurrency is the norm; wasted diffusion unaccounted** —
+   gap 18. ~50% of pipelines overlap and ~50% of EBs are discarded;
+   baseline load, not an edge case.
+9. **Praos priority & intra-connection head-of-line blocking** — gap
+   17. A consensus-regression risk: the CIP requires Praos priority
+   but specifies no mechanism, the report models no contention, and
+   the mux has no priority classes.
+10. **Per-node interface contention** — gap 5. A real modelling gap.
+11. **Egress economics and serving incentives** — gap 19. Uncompensated
+    egress is an incentive-compatibility pressure on mesh topology.
+12. **Catch-up / laggard sync** — gap 20. 52 GB/day growth vs FFD
+    starvation; possible per-node liveness failure.
+13. **Ingress-queue sizing under 12 MB replies** — gap 21. Sizing
+    oversight → correlated teardown storms.
+14. **Multi-implementation consistency** — gap 13. Future-proofing.
+15. **OS heterogeneity** — gap 6. Fleet reality.
+16. **Explicit uncertainty envelope** — gap 8. Reader-guidance.
+17. **Adversarial-model coverage of network layer** — gap 9. Needed
     only if Frame 2 is adopted, then critical.
-13. **Fallback behaviour when machinery unavailable** — gap 14.
+18. **Fallback behaviour when machinery unavailable** — gap 14.
     Follow-on from gaps 10–13.
 
 ---
@@ -475,6 +643,11 @@ report and CIP evolve:
 | 14 | Fallback behaviour | CIP provisions |
 | 15 | Measurement plan | Named owners + campaign spec |
 | 16 | Operational/spec boundary | CIP boundary statement |
+| 17 | Praos priority & intra-connection HOL | Report contention model + CIP mechanism spec + mux WFQ / reply-ordering / connection-separation (in-flight) |
+| 18 | Round concurrency + wasted diffusion | Multi-round load model + wasted-byte accounting (measurable) |
+| 19 | Egress economics & incentives | Egress cost model + CIP incentive/serving position |
+| 20 | Catch-up / laggard sync | Sync-vs-live capacity model + snapshot position |
+| 21 | Ingress-queue sizing | Size limits for max reply + teardown test |
 
 ---
 
@@ -483,11 +656,23 @@ report and CIP evolve:
 Some concerns the branch or the ecosystem has raised are *not* gaps
 in the report/CIP:
 
-- **Mux fairness between mini-protocols on a single connection.** The
-  round-robin design and its behaviour under load are well-understood;
-  intra-connection fairness is not a gap.
-- **π₁ derivation from `mempool-measurements`.** Already
-  well-founded; the report cites and uses it appropriately.
+- **Mux SDU-scheduling fairness between mini-protocols.** The
+  round-robin scheduling of SDUs *into* the bearer is well-understood
+  and is not a gap. (Head-of-line blocking *below* the mux — egress
+  batching, the FIFO kernel send buffer, TCP loss-recovery, and
+  typed-protocol reply ordering — is a distinct concern and a real
+  gap, tracked as gap 17.)
+- **π₁ *central estimate* from `mempool-measurements`.** The ~0.06
+  central value is empirically grounded and the report uses it
+  appropriately — but the grounding is a thin sample (3 AWS nodes,
+  BAU-only, values read off rendered SVGs with no confidence
+  intervals), and it is the *central* value that is well-founded, not
+  the tail. The dataset's own us-east-2 outlier (π₁ ≈ 0.44 at >85%
+  utilisation) is exactly the load→π₁ coupling the livelock cascade
+  hypothesises (see
+  [`leios-testnet.md`'s cascade section](leios-testnet.md#cascade-to-livelock-bounding-sustained-overload-failure)),
+  and is under-explored. So: not a modelling gap in the central case,
+  but the load-dependent tail of π₁ is not closed either.
 - **CPU-side inputs (`µ_apply`, `µ_reapply`).** Grounded in
   `apply-reapply` measurements.
 - **The Praos-cap ceiling** (`P_cert ≈ 0.497`). A schedule property

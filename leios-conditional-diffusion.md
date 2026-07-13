@@ -2,12 +2,13 @@
 
 ## Purpose
 
-Yves Hauser's extension to the Leios ΔQ report (branch
-`yveshauser/improved-deltaq-notebook` in `ouroboros-leios`; files
+Yves Hauser's §5.6 extension to the Leios ΔQ report (his notebook
+`analysis.ipynb` on branch `yveshauser/improved-deltaq-notebook` in
+`ouroboros-leios`; our framing / derivation write-ups of it are
 [`5.6-full-diffusion-framing-draft.md`](../ouroboros-leios/analysis/deltaq/improved-leios/5.6-full-diffusion-framing-draft.md)
 and
 [`5.6-conditional-derivation-walkthrough.md`](../ouroboros-leios/analysis/deltaq/improved-leios/5.6-conditional-derivation-walkthrough.md))
-adds a §5.6 that answers a specific network-safety question:
+answers a specific network-safety question:
 
 > *Given that an EB was certified at the voter deadline
 > $t_v = 7\text{ s}$, what is the probability that all $N = 2500$
@@ -20,6 +21,17 @@ implies its body has reached every honest node in time for the next
 round. If this doesn't hold, honest nodes can fall behind the
 certified chain state, breaking Praos timing assumptions. §5.6
 quantifies the probability of that property holding in the ΔQ model.
+
+**On the "deadline".** The 14 s is not a hard wall. A certificate is
+includable only if the *next* RB arrives ≥ 14 slots after the
+announcing RB (CIP inclusion rule), so the binding constraint is
+next-RB arrival, and CIP Constraint 2 bounds full *transmission*
+against next-RB *processing* with some slack. A node that misses
+recovers via `MsgLeiosBlockRangeRequest` — at the cost of delaying its
+own chain adoption (the certified-EB "urgency inversion",
+CIP:1193-1198), not an instant safety break. So
+$F_{\text{full}\mid C}(14)$ is a *conservative proxy* for the safety
+margin, not a cliff edge.
 
 This document records how our branch's mux telemetry supports that
 analysis — measurement of the formula's inputs, direct validation of
@@ -64,6 +76,22 @@ structure (the Binomial factor) only becomes informative when $G(t)$
 is appreciably below 1 in $[t_v, t]$, which is not the case at those
 parameters.
 
+**Two scope caveats on that headline, before it is read as "Linear
+Leios is network-safe".** The 1.000 is *body-only* and *honest-case*.
+Body-only: $G$ is the 512 kB EB-body arrival CDF, not the up-to-12 MB
+closure. Under the report's *eager* non-voter model the 1-hop closure
+bound applies (feasible under CUBIC, ~0.93 under Mathis); that rests on
+the pre-diffusion assumption, and under pre-diffusion failure or
+adversarial withholding the full-blended bound applies instead
+(Mathis ~0.14) — see [Closure coverage](#closure-coverage) below. Honest-case: $G$ assumes the body diffuses from its honest
+producer to the whole mesh; under an adversarial producer that serves
+only enough voters to certify (threat-model T22), the relevant object
+is a different CDF, $G_{\text{adv}}$, re-diffusing from a scattered
+seed set in the tighter $L_{\text{diff}}$ window (see
+[Adversarial diffusion](#adversarial-diffusion-and-the-g-adv-counterpart)
+below). The honest body-only 1.000 is necessary, not sufficient, for
+the safety property it is often read as establishing.
+
 **Modelling assumptions.** Yves's derivation lists six explicit
 caveats:
 
@@ -74,7 +102,8 @@ caveats:
    stake-weighted Poisson sortition. The bias largely cancels in the
    numerator/denominator ratio.
 3. *$G$ scope is EB body only* — the 12 MB closure needs a different
-   formulation (§5.7 covers that separately).
+   formulation (the [Closure coverage](#closure-coverage) section
+   covers that separately).
 4. *Stake-independent hop count* — if larger SPOs are systematically
    better-connected, committee oversamples fast nodes and the formula
    is *optimistic*: true $F_{\text{full}\mid C}$ smaller. Opposite
@@ -85,15 +114,123 @@ caveats:
 
 **Which caveats our machinery addresses.** Caveats 1, 3, 4, and 6
 are addressable by measurement — 1 and 4 via the per-EB arrival log
-(see below), 3 by extending the framing to closure fetch (per §5.7
-in Yves's plan; also touches our tx-submission machinery), and 6 by
-the empirical validation recipe in this document. Caveats 2 and 5
+(see below), 3 via the [Closure coverage](#closure-coverage) section
+(which also touches our tx-submission machinery), and 6 by the
+empirical validation recipe in this document. Caveats 2 and 5
 sit outside our machinery: caveat 2 is a sortition-randomness
 question (network telemetry doesn't observe committee-selection
 bias), caveat 5 is a theoretical question (whether Lemma 7's analogy
 holds is not a measurable property). Caveats 1 and 4 have opposite
 directional biases that partially cancel; the measurement campaign
 lets us quantify each independently and see which dominates.
+
+## Closure coverage
+
+§5.6's $F_{\text{full}\mid C}$ is *body-only*: $G$ is the 512 kB
+EB-body arrival CDF. The safety property Linear Leios actually needs is
+about the *closure* — the up-to-12 MB set of transaction bodies the EB
+references — since a node cannot validate the EB (and so cannot apply
+the certifying RB) until it holds the whole closure.
+
+Yves's notebook answers the closure question at the *feasibility* level
+(its §5.2/§5.3 — can the network deliver the closure in time), rather
+than as a conditional $F_{\text{full}\mid C}$. At 12 MB:
+
+- **1-hop** (each node fetches only its missing $\pi_1$ fraction from
+  an upstream peer): $P(\le 7\text{ s}) \approx 0.933$ Mathis /
+  $0.999$ CUBIC — feasible under either throughput model.
+- **Full-blended** (worst case: the closure is not pre-diffused, so the
+  whole 12 MB traverses the multi-hop mesh): $P(\le 14\text{ s}) =
+  0.139$ Mathis / $0.991$ CUBIC — Mathis fails, CUBIC essentially
+  succeeds on network delivery alone.
+
+Which bound applies turns on the non-voter fetch model. Report §3.1
+(main) — which Yves's analysis builds on — models non-voters under the
+*eager* assumption: they pre-fetch the closure during the diffusion
+window alongside voters, "mirroring how real Cardano nodes operate"
+(report.md:247). So the 1-hop bound is the baseline, and closure
+delivery is comfortable (essentially feasible under CUBIC, ~0.93 under
+Mathis). But "non-voters
+pre-fetch the closure" is precisely "pre-diffusion works" — the same
+$\alpha$ / $\pi_1$ assumption the whole report leans on. Where it
+breaks, the full-blended bound (Mathis 0.139) is what applies:
+
+- **Honest pre-diffusion failure** (low $\alpha$): the closure isn't
+  pre-diffused, so it is a worst-case blended fetch.
+- **Adversarial withholding** (the
+  [$G_{\text{adv}}$ / T22 case](#adversarial-diffusion-and-the-g-adv-counterpart)
+  above): the producer serves non-voters *nothing*, so their only
+  closure source is post-certification re-diffusion inside the tight
+  $L_{\text{diff}}$ window.
+
+So closure coverage is comfortable in the honest-eager baseline and
+binds precisely in the degraded and adversarial regimes — the same ones
+where $G_{\text{adv}}$ bites. A full *conditional* closure-coverage
+formula (the closure analogue of §5.6's body $F_{\text{full}\mid C}$)
+is not part of Yves's notebook; the feasibility bounds above, together
+with the $G_{\text{adv}}$ analysis, are what the current work provides.
+
+**Measurement.** Log **closure-completion times** (not just body
+arrivals) at every node; the per-EB arrival log of
+[`leios-priority-measurement.md`](leios-priority-measurement.md) must
+carry a closure-complete timestamp per node per EB. The informative
+comparison is closure completion under honest-eager conditions
+(expected ≈ the 1-hop bound) versus under induced pre-diffusion failure
+or a T22 injection (expected to fall toward the full-blended bound) —
+the same experiment as $G_{\text{adv}}$.
+
+## Adversarial diffusion and the G-adv counterpart
+
+§5.6's $G$ is the honest-case body CDF: the EB diffuses from its honest
+producer through the broadening gossip tree, every node pulling along
+the same expanding front. The threat model's **T22** breaks that
+premise. An adversarial producer serves the body/closure to *just
+enough committee voters* to reach the 75% quorum, and to no one else.
+Certification succeeds — the voters saw it and voted — but the ~1,900
+non-voter nodes have received nothing from the producer; their only
+source is whichever voters happen to hold it.
+
+This is not a corner case; it is the scenario the CIP's
+$L_{\text{diff}}$ is explicitly sized against. The 75% quorum under
+≤50% adversarial stake guarantees a certified EB is held by >25% of
+*honest* nodes (CIP:375-379), and $L_{\text{diff}}$ is the budget for
+those holders to re-diffuse to everyone else. So the object that
+actually bounds safety under adversarial production is not $G$ but:
+
+> $G_{\text{adv}}(t)$ — the CDF of the 12 MB closure reaching the whole
+> mesh, starting from an adversary-chosen ~25%-of-nodes seed set,
+> within $L_{\text{diff}} = 7$ s.
+
+$G_{\text{adv}}$ is harder than $G$ on three axes at once: the origin
+is a *scattered fraction* of the mesh, not a point; the clock is the
+tighter $L_{\text{diff}}$ (7 s), not the full round; and the seed set's
+geography is *adversary-chosen* — the adversary picks voters that are
+topologically clustered, maximising distance to the rest. Nobody has
+computed it — not the report, the CIP, or Yves — yet it is the honest
+safety question once an adversarial producer is admitted.
+
+**Computing it** is a small modification of Yves's machinery: replace
+the single-origin per-hop convolution with a multi-source diffusion
+seeded from a random (baseline) or worst-case-clustered (adversarial)
+25%-node set, and evaluate the all-arrived probability over the
+*remaining* 75% in a 7 s window — a seeded percolation rather than a
+single expanding front.
+
+**Measuring it** is a clean testnet injection (see
+[`leios-testnet.md`'s campaign adversarial menu](leios-testnet.md#what-a-good-testnet-campaign-looks-like)):
+a producer that serves the closure only to a configured voter subset,
+with $\hat{F}$ read over the non-voter nodes — a direct empirical
+$G_{\text{adv}}$.
+
+**The seed-egress corollary.** Even in the *honest* case, the seed-hop
+story concentrates load: ~76% one-hop coverage means ~1,900 nodes pull
+12 MB from big-ledger seeds within ~3 s, and stake-weighted selection
+points them at the largest pools. A top pool that is a big-ledger peer
+of ~50 nodes must serve ~600 MB in a ~3 s burst ≈ 1.6 Gbps — plausibly
+the binding constraint before any per-hop TCP effect the report models,
+and a simple division nobody has done. Under $G_{\text{adv}}$ it is
+worse: the re-diffusing holders are whichever voters the adversary
+seeded, possibly a few high-stake nodes, concentrating egress further.
 
 ## Supporting the analytical assessment
 
@@ -187,21 +324,65 @@ $$\hat{F}_{\text{full}\mid C}(14) = \frac{\left|\{j : C_j \text{ AND all arrived
    \approx 1.000$, the headline result is validated. If systematically
    lower, either the formula's assumptions are wrong (revisit caveats
    1 and 4) or the mesh is worse than the report's default parameters
-   suggest.
+   suggest. Note this validates only the *body-only, honest-case*
+   headline; closure coverage and the adversarial $G_{\text{adv}}$ are
+   separate measurements requiring closure-complete timestamps and a
+   T22 injection respectively (see those sections).
 
 ### Tail power caveat
 
-At $F_{\text{full}\mid C}(14) \approx 1.000$, we're measuring very
-rare events. Distinguishing:
+At $F_{\text{full}\mid C}(14) \approx 1$ we are counting rare failures:
+the number of failing certified EBs is
+$\sim \text{Binomial}(n, 1-F)$. A week at ~1 EB / 20 s gives
+$n \approx 30\,000$ certified EBs, so expected failures are ~30 at
+$F = 0.999$, ~300 at $F = 0.99$, ~3000 at $F = 0.9$ — the coarse
+gradations (0.9 / 0.99 / 0.999) are all trivially distinguishable from
+each other and from 1. The binding limit is the *floor*: observing
+zero failures bounds the true failure rate at $\lesssim 3/n \approx
+10^{-4}$ (rule of three, 95%), so a week resolves $F$ down to about
+0.9999; each further nine (0.9999 → 0.99999) needs ~10× more EBs. If
+the formula predicts 1.000 but reality is 0.999, ~30
+counter-examples/week show up — comfortably detected.
 
-- 1.000 from 0.999 requires ~1000+ EBs.
-- 0.999 from 0.99 requires ~100+ EBs.
-- 0.99 from 0.9 requires ~10+ EBs.
+**Caveat — independence.** These counts assume independent rounds. If
+failures cluster (gap 4 autocorrelation, or the livelock cascade), the
+*effective* independent sample size is smaller than $n$, confidence
+intervals widen, and the numbers above are optimistic. The
+autocorrelation is itself measurable (the cascade section in
+`leios-testnet.md`), so report $F$ with an autocorrelation-adjusted
+interval rather than a naive binomial one.
 
-A week of testnet at 1 EB per 20 s gives ~30 k EBs — plenty for
-p95-scale distinctions, borderline for p99.9. If the formula predicts
-1.000 but reality is 0.98, ~50 counter-examples per week are
-observable. Detection of failures on that scale is feasible.
+### Measurement-definition rigor for F̂
+
+Three definitional points the empirical estimator needs pinned down,
+or it is biased for boring reasons:
+
+1. **Eligibility filter (node churn).** "All $N$ honest nodes by
+   14 s" is ill-defined while nodes restart, sync, or briefly
+   partition — such a node "misses" for reasons unrelated to
+   diffusion, biasing $\hat{F}$ low. Count a node toward a round only
+   if it was up and chain-synced at that round's start (from its own
+   join/sync traces), and report $\hat{F}$ over eligible nodes; state
+   the filter so the number is reproducible.
+2. **$N$-sensitivity.** $F$ is $G(t)^N$ — exponentially sensitive to
+   the node count right where the headline lives. At per-node
+   $P(\text{by }14\text{ s}) = 0.9999$, the all-arrived probability is
+   $0.9999^{2500} \approx 0.78$ but $0.9999^{10000} \approx 0.37$:
+   same per-node CDF, very different headline, purely from $N$. The
+   report uses $N = 2500$; the calibrated pseudo-mainnet has 10 000.
+   Always report $\hat{F}$ with its $N$, and compare to the formula at
+   the *same* $N$ the testnet ran — never a 100-node $\hat{F}$ against
+   a 2500-node analytical $F$.
+3. **NTP skew vs same-region hops.** $\hat{F}$ itself only needs each
+   node's local "arrived by my 14 s", which is skew-tolerant. But the
+   *path-length reconstruction* on the same log infers forwarders from
+   cross-node arrival *ordering*, and same-region hops (6–35 ms) are
+   comparable to inter-host NTP skew (1–10 ms), so within-cluster
+   ordering can invert (cross-region ordering is safe — the ~130 ms
+   gap swamps skew). Fix: tight sync (PTP / chrony) on measurement
+   nodes, or record `arrived_from_peer` directly (see
+   [`leios-priority-measurement.md`](leios-priority-measurement.md)) so
+   ordering isn't inferred from timestamps at all.
 
 ### Derived validations from the same data
 
@@ -352,8 +533,8 @@ without the body in hand. In practice the peer-to-ask is knowable —
 the peer that announced the current EB's header earliest (via the
 Leios notify protocol) is a natural candidate, since header
 propagation typically precedes body propagation. That converts the
-FFD trigger from "coordination signal" into "an active blockfetch
-pull directed at the header-first peer".
+FFD trigger from "coordination signal" into an active LeiosFetch pull
+(`MsgLeiosBlockRequest`) directed at the header-first peer.
 
 ### 5. Peer-topology-aware peer selection
 
@@ -410,13 +591,15 @@ serves Yves's §5.6.
   redundant *if* the testnet is running. If it isn't, an MC
   simulator (as in the mainline §5.6's single-node MC) extended to
   N-node correlated arrivals would fill the gap.
-- **Closure-coverage analogue (§5.7 in Yves's framing).** The
-  §5.6 formula is body-only. A "did the EB closure reach all
-  nodes" formulation needs a different structure (closure-fetch is
-  conditional cache-miss, not uniform diffusion). Interesting to
-  see whether our tracing supports that formulation too — the
-  per-mini-protocol DeltaQ on tx-submission is directly relevant,
-  since closure fetch is via tx-submission.
+- **Closure coverage.** Treated in its own section,
+  [Closure coverage](#closure-coverage). Yves's notebook gives the
+  closure *feasibility* bounds (§5.2/5.3); under the report's eager
+  §3.1 model the 1-hop bound is the baseline, and the full-blended
+  bound applies under pre-diffusion failure or adversarial withholding.
+  Measurement need: a closure-complete timestamp per node per EB (not
+  just body arrival); relevant transport signal is per-mini-protocol
+  DeltaQ on LeiosFetch (`MsgLeiosBlockTxsRequest`), with tx-in-mempool
+  the complementary tx-submission signal.
 - **What $F_{\text{full}\mid C}$ looks like under stress.** The
   formula gives ~1.000 at the report's default parameters. What
   are the parameter regimes where it drops? Empirical sensitivity
