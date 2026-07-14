@@ -483,15 +483,21 @@ semantics: when NBL delivers a chunk first, "TODO also send a
 cancel to the big-ledger peer". Without a concrete rule, wasted
 egress grows unbounded.
 
-**The improvement.** Use `estBurstS` on the receiving side to
-inform the cancellation decision:
+**The improvement.** Once NBL has delivered the overlapping content,
+the big-ledger transfer of it is redundant; cancelling stops the
+wasted egress but costs a round-trip and gives up that stream as a
+backup. Use `estBurstS` as the heuristic for whether it's worth it:
 
-- If the big-ledger peer is delivering fast (low `estBurstS`, so it
-  can absorb a new request without penalty): *cancel eagerly* when
-  NBL delivers overlapping content.
-- If the big-ledger peer is barely making progress (high
-  `estBurstS`): *cancel lazily* — sending a cancel while it's
-  mid-stall doesn't free its kernel buffers cleanly.
+- Fast big-ledger peer (low `estBurstS`): shipping redundant bytes at
+  a high *rate*, so *cancel eagerly* — that is where wasted egress per
+  second is largest, and a fast peer applies the cancel promptly.
+- Barely-progressing peer (high `estBurstS`): wasting little per
+  second, so *cancel lazily* — the saving is small and the near-idle
+  stream is a cheap backup if NBL then stalls.
+
+(A heuristic, not a derived optimum: on a wasted-*bytes* basis a slow
+peer has more redundant bytes still to come, which cuts the other way
+— so it's a rate-vs-total-bytes call to tune.)
 
 Symmetrically: if NBL peers have been slow but the big-ledger peer is
 speeding up (`estBurstS` falling), prefer the big-ledger stream and
