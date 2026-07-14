@@ -476,7 +476,9 @@ none merged to `main`:
 - *Kernel buffer* — `TCP_NOTSENT_LOWAT` (Linux/Darwin) for the
   send-buffer coupling.
 - *Connection separation* — the only escape from the TCP loss-recovery
-  coupling for the most latency-critical traffic.
+  coupling for the most latency-critical traffic; the options (second
+  TCP bearer / raw UDP / QUIC) and their tradeoffs are fleshed out in
+  [`leios-testnet.md`'s connection-separation section](leios-testnet.md#connection-separation-for-latency-critical-traffic).
 
 The gap is that the requirement is specified while the mechanism is
 neither specified (CIP) nor shipped (implementation), and the

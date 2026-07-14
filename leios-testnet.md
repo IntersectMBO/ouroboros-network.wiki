@@ -1523,3 +1523,94 @@ weights must be runtime-adjustable per protocol instance, or urgent
 certified-EB fetches go on the high-weight instance. See
 [`leios-report-gaps.md` gap 17](leios-report-gaps.md#17-praos-over-leios-prioritization-and-intra-connection-head-of-line-blocking)
 for the gap framing; none of these pieces is merged to `main` yet.
+
+## Connection separation for latency-critical traffic
+
+Of the four couplings, only #3 — TCP loss-recovery, where in-order
+delivery stalls *every* mini-protocol on the bearer until a lost
+segment is retransmitted — survives every same-connection mitigation.
+WFQ, two-instance LeiosFetch, and `NOTSENT_LOWAT` all act *above* one
+TCP sequence space, so a loss still stalls everything sharing it.
+Escaping #3 means putting the smallest, most latency-critical traffic
+— votes above all, arguably Praos headers — on a *separate* channel
+with its own sequence space. This is the heaviest hammer in the stack;
+reserve it for traffic where a loss-induced stall of the bulk flow
+would blow a hard deadline (votes race the 7 s certification budget).
+
+Three ways to separate, in increasing divergence from today's model:
+
+- **A second TCP bearer per peer** — small/urgent protocols on one
+  socket, bulk LeiosFetch on another. Fully escapes #3 (the urgent
+  socket has its own sequence space, so a closure retransmit can't
+  stall a vote) while keeping TCP's reliability, congestion control,
+  and the mux model unchanged. Cost: a second connection's worth of
+  kernel state, handshake, versioning, and teardown per peer, and the
+  two flows compete at the bottleneck as independent TCP flows (each
+  with its own cwnd — fine here, since the urgent flow is tiny and
+  wins its share easily unless the NIC is genuinely saturated).
+- **UDP for the urgent traffic.** Votes are an unusually good fit:
+  each is a single sub-MTU datagram (a BLS sig plus a few IDs, well
+  under 1500 B), self-authenticating (signed — forgery is caught), and
+  gossiped by fan-out where some loss is tolerable (you need 450 of
+  600; a datagram dropped to one peer is recoverable from another, or
+  by re-request). UDP then buys exactly what we want: no head-of-line
+  blocking (each datagram independent — a lost one never stalls the
+  next), no per-message connection state, no handshake, no send-buffer
+  bufferbloat behind bulk. The complications bite hardest here:
+  - *No network-usage bounding.* TCP self-limits via cwnd; UDP does
+    not. We would have to add application-level pacing / rate-limiting,
+    and getting it wrong feeds the very congestion the bulk traffic
+    already stresses (or self-DoS). Unbounded UDP is also a spoofing /
+    reflection surface — signed votes catch forged *content*, but
+    *processing* spoofed datagrams (verify cost) is itself a DoS vector
+    needing source validation and rate caps.
+  - *No reliability or ordering.* "Did I get the votes I need?" becomes
+    application-level accounting, not a TCP guarantee. Votes tolerate
+    this (quorum + redundant senders); Praos *headers* do not (you need
+    the header to fetch the block), so headers want a *reliable*
+    separate channel, not raw UDP.
+  - *NAT / firewall traversal.* Many SPO deployments permit only the
+    established TCP node-to-node port; a UDP side-channel needs its own
+    firewall rules and hole-punching — a network-wide operational
+    change touching multi-implementation consistency (gap 13) and the
+    operational-vs-spec boundary (gap 16).
+  - *Outside the mux telemetry.* DeltaQ / cookie-RTT / `estBurstS` ride
+    the TCP bearer; a UDP channel is invisible to them, so the very
+    signals this campaign is built on wouldn't cover the urgent path —
+    parallel instrumentation needed.
+- **QUIC** — the principled middle ground: independent streams within
+  one UDP-based connection, so a lost packet stalls only *its* stream
+  (escapes #3 like separate connections) but with built-in congestion
+  control, reliability, and encryption (unlike raw UDP) over a single
+  connection (unlike a second TCP bearer). Cost: adopting QUIC in a
+  stack whose mux is TCP today — a large change — but it is the option
+  that solves the head-of-line coupling *without* the raw-UDP bounding
+  problem or the two-connection overhead.
+
+Two caveats apply to *any* separation:
+
+- **It gives up the single-bearer streaming properties.** One TCP
+  bearer per peer is a single ordered, reliable, congestion-controlled
+  stream with unified backpressure and one telemetry point. Splitting
+  the traffic surrenders cross-protocol ordering (usually harmless —
+  the mini-protocols are independent — but no longer guaranteed), the
+  single congestion-control loop (now two competing cwnds, or CC we
+  implement ourselves over UDP), unified backpressure (two domains),
+  and shared-fate simplicity (partial failure — urgent up, bulk down,
+  or vice versa — is a new state to handle). The mux's per-protocol
+  fairness and telemetry must be replicated on the second channel.
+- **It escapes the delivery-stall coupling, not interface contention.**
+  Separation removes coupling #3; it does *not* remove inter-connection
+  NIC competition (gap 5) — the urgent flow still shares the interface
+  with the bulk flow. Being tiny it wins its share easily unless the
+  NIC is truly saturated, but "separate connection" is not "separate
+  bandwidth".
+
+Net: for votes — tiny, signed, loss-tolerant, deadline-critical — a
+separate channel is well-motivated, and QUIC streams (or, more
+conservatively, a second TCP bearer) are the sound realizations; raw
+UDP is tempting for its zero-HoL simplicity but reintroduces the
+congestion-control and operational problems that TCP and QUIC give for
+free. It is the last resort in the priority stack — warranted only
+where the bulk bearer's loss-recovery stall is what actually threatens
+the deadline.
