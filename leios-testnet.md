@@ -41,6 +41,26 @@ Leveraging DeltaQ tracing mechanism (including the proposed
   kernel's TCP-layer RTT is a signature of application-level
   adversarial delay.
 
+The mux/DeltaQ traces above are the transport layer. The campaign's
+*headline* measurements also need two application-layer logs (from
+`cardano-tracer`, not the mux) — listed here for a single inventory,
+with detail in the linked docs:
+
+- **Per-EB arrival log** — `(node, EB_id, arrival_ts)` at every
+  measurement node, joined with per-EB certification outcome. This is
+  the cross-node per-EB arrival correlation that
+  [`leios-priority-measurement.md`](leios-priority-measurement.md)
+  argues is the **#1 measurement to deploy** (it yields
+  $F_{\text{full}\mid C}$ plus ~a dozen by-products). `cardano-tracer`
+  already emits block-arrival events; the EB analog is a small
+  extension. Optionally enriched per EB with a closure-complete
+  timestamp (closure coverage) and `arrived_from_peer` (path
+  reconstruction) — see that doc.
+- **Per-vote arrival log** — `(election_id, voter, node, ts)` from
+  LeiosNotify/LeiosFetch, for the vote-diffusion half of the
+  certification budget (see
+  [Vote diffusion, head-of-line blocking, and Praos priority](#vote-diffusion-head-of-line-blocking-and-praos-priority)).
+
 So the infrastructure question reduces to "hook `initDeltaQTracer'` up to
 `cardano-tracer` and add a Grafana dashboard." References to `Frame`'s
 target the `leios-overlap.md` report, which discusses expanded ouroboros-network

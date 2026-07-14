@@ -127,22 +127,19 @@ asks about.
 *What "marginal convergence" means.* The marginal distribution is
 the aggregate over the whole EB population, ignoring per-EB
 conditioning. Convergence means the empirical estimator approaches
-its population counterpart as sample size grows — same logic as
-"empirical mean of 10 000 dice rolls approaches 3.5 even though any
-single roll is 1–6". So even if we mis-infer the actual path for any
-single EB, the empirical *frequency* of 3-hop, 4-hop, 5-hop paths
-across many EBs approaches the true frequencies — *provided the
-inference errors are unbiased*.
+its population counterpart as sample size grows. So even if we mis-infer
+the actual path for any single EB, the empirical frequency of 3-hop,
+4-hop, 5-hop paths across many EBs approaches the true frequencies -
+*provided the inference errors are unbiased*.
 
-*Where the bias sits.* Arrival-time-based path inference tends to
+Arrival-time-based path inference tends to
 construct spanning trees along fastest routes. If real EB
 propagation actually followed a slower route (e.g., the
 fastest-graph route was congested and delivery came via a longer
 path), inference *underestimates* the true path length. Direction:
 inferred path length ≤ true path length.
 
-*What this means for gap 3.* Directionally useful even without
-correcting the bias:
+Gap 3 is directionally useful even without correcting the bias:
 
 - If inferred paths are longer than 3.6 hops in aggregate, the true
   paths are at least that long → the report is optimistic. Clear
@@ -194,6 +191,14 @@ sender-receiver-EB triples across nodes).
   directly and so **removes the fastest-route inference bias**
   entirely, rather than leaving it to be reasoned around.
 
+*Why the block-producer-identity join.* The producer is each EB's
+diffusion root (hop 0): path length and per-origin $G(t)$ are measured
+*from* it, so gap-3 reconstruction needs it; its region classifies the
+round for the dense-vs-sparse bimodality ($c_D$ / $c_S$, Improvement
+#8); and it lets per-producer anomalies surface (a persistently-slow
+producer, or the closure-poisoning case where mesh-wide cache-misses
+concentrate on one producer — threat Proposal G).
+
 ## What it doesn't give (for balance)
 
 - **Per-hop CDF.** For that you still need `estBurstS`, ideally on the
@@ -214,8 +219,13 @@ sender-receiver-EB triples across nodes).
   EB — see
   [`leios-conditional-diffusion.md`'s closure-coverage section](leios-conditional-diffusion.md#closure-coverage).
 - **Multi-round feedback dynamics.** Yves's formula and this
-  measurement are single-round. Cascading effects across consecutive
-  rounds (gap 4) need a distinct multi-round analysis.
+  measurement are single-round. The whole of round-to-round coupling
+  (gap 4) is out of scope: positive-feedback autocorrelation across
+  consecutive rounds — whose runaway extreme is the
+  [cascade to livelock](leios-testnet.md#cascade-to-livelock-bounding-sustained-overload-failure) —
+  plus recovery signatures (monotone vs oscillatory) and round
+  concurrency (gap 18). Each needs a distinct multi-round analysis;
+  the livelock is one worst case within it, not the whole of it.
 - **Runtime signal.** This is a validation measurement, not a
   production runtime signal. Adaptive levers derived from it
   (slowest-node targeting, adaptive body sizing) require the runtime

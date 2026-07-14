@@ -79,8 +79,8 @@ recommendations:
 The appendix maps big-ledger → high-latency and NBL → low-latency as
 a proxy, simplifying the classifier.
 
-**Seed-node arithmetic (our development, not stated in the written
-memo).** The memo argues coverage *qualitatively* — "as long as at
+**Seed-node arithmetic (not stated in the written memo).**
+The memo argues coverage *qualitatively* — "as long as at
 least one node in each neighborhood happens to utilize one of its
 high-latency peers promptly and fully, then the whole neighborhood
 benefits", and big-ledger peers are "likely to be honest". The
@@ -300,7 +300,7 @@ Before proposing changes, worth stating what the memo gets right:
 The refinements below don't touch these; they attack the memo's
 static-decision surface.
 
-### Improvement #1: Hybrid peer classification (big-ledger + within-set RTT)
+### Improvement #1: Hybrid peer classification (big-ledger + within-set completion-time)
 
 **The memo's problem.** The proxy "big-ledger peer = high-latency"
 is inexact. A big-ledger peer can be geographically nearby; an NBL
@@ -320,11 +320,21 @@ responses) and, at higher cost, deflated (co-locate near victims).
   Peers in the big-ledger set → single-shot pool; peers outside →
   chunk-hedge pool. This is the memo's classification, preserved
   for its adversarial robustness.
-- *Within-set refinement using measured RTT*: within the big-ledger
-  set, order peers by measured `PeerRTT.quantile 0.95`; prefer
-  lower-latency ones for the single-shot slot (they complete
-  faster). Within the NBL set, use measured RTT for chunk-size
-  assignment (see Improvement #2).
+- *Within-set refinement by estimated completion time (not RTT
+  alone)*: the single-shot big-ledger transfer is bulk, so completion
+  ≈ slow-start ramp (RTT) + size ÷ throughput. Low RTT ≠ high
+  bandwidth — a nearby thin-pipe or heavily-loaded peer can lose to a
+  farther fat-pipe one — so order big-ledger peers by *estimated
+  completion time* using `PeerRTT` (ramp) *and* `estBurstS`
+  (throughput), the same per-hop transfer-time model that feeds
+  $G(t)$; the NBL set uses the same estimate for chunk sizing
+  (Improvement #2). Three caveats shape *how* to combine, not whether:
+  consume the *fused* `estBurstS` (raw is adversary-manipulable —
+  pacing attacks — §fusion), fall back toward RTT when `estBurstS` is
+  stale (it needs recent bursts with the peer), and temper greedy
+  min-completion selection with reliability history / a little
+  diversity, since piling every node onto the fattest seeds worsens
+  egress concentration (gap 19).
 - *RTT cross-checked against alternative signals* to detect
   adversarial manipulation (see "Multi-signal fusion for
   adversarial robustness" below).
@@ -335,8 +345,10 @@ move themselves into whichever pool gives them more leverage
 (fake-high → single-shot critical-path slot; fake-low → many
 chunk-hedge slots). Big-ledger membership requires real stake and
 can't be forged via RTT games. Using it as the primary axis
-preserves adversarial robustness; using measured RTT within the set
-extracts the performance gain without exposure.
+preserves adversarial robustness; refining within the set on RTT and
+(fused) `estBurstS` extracts the performance gain with the primary
+axis — plus the hedge and Improvement #3's stall detection — capping
+the exposure of the manipulable throughput signal.
 
 **Cost.** A few kilobytes of per-peer state (already in `PeerRTT`).
 Reclassify every ~minute. Threshold hysteresis needed to avoid
@@ -351,13 +363,17 @@ chunk sizes are one-size-fits-all across all NBL peers. A peer with
 32 kB chunk fits in ~10% of one BDP window, wasting the peer's
 slow-start-cleared cwnd on unnecessary application-limit stalls.
 
-**The improvement.** Compute per-peer optimal chunk size as:
+**The improvement.** Size each chunk to a fraction of the peer's
+bandwidth-delay product. `estBurstS` is a *per-byte cost*
+(seconds/byte — throughput is $1/\text{estBurstS}$), so the BDP in
+bytes is $\text{PeerRTT}/\text{estBurstS}$:
 
-$$\text{chunk-size}_p = \text{estBurstS}_p \times \text{PeerRTT}_p \times \alpha$$
+$$\text{chunk-size}_p = \alpha \times \frac{\text{PeerRTT}_p}{\text{estBurstS}_p}$$
 
 with $\alpha$ = fraction of BDP per chunk (say 0.5). High-BDP peers
-get bigger chunks; low-BDP get smaller. Naturally scales to peer
-capacity.
+(high throughput and/or long RTT) get bigger chunks; low-BDP get
+smaller. Naturally scales to peer capacity, and reproduces the worked
+example above (25 ms RTT ÷ 8e-8 s/byte ≈ 313 kB).
 
 **Cost.** A single-line computation per peer per round. Trivial.
 
@@ -365,41 +381,42 @@ capacity.
 adversary-manipulable, letting them tune their assigned chunk size
 to maximise leverage (bigger chunk → more damage per slow-loris
 instance). The chunk-size formula should consume *fused* estimates
-(see the fusion section below), not raw `estBurstS × PeerRTT`.
+(see the fusion section below), not the raw `PeerRTT / estBurstS`.
 Capping chunk size by a *reliability-adjusted* BDP is one concrete
 mitigation.
 
-### Improvement #3: Slow-loris detection via `estBurstS` drop
+### Improvement #3: Slow-loris detection via throughput collapse (`estBurstS` rise)
 
 **The memo's problem.** The proposed 1 s timeout is a coarse
 instrument. If a peer commits to delivering 12 MB at 25 ms RTT ×
 100 Mbps and *should* be completing in ~1 s, waiting 1 s to notice
 they've stalled at 0 bytes wastes the full L_diff budget.
 
-**The improvement.** Monitor `estBurstS` per active fetch. If a
-peer's `estBurstS` drops below (say) 25% of its recent-history
-value after commitment, treat as slow-loris candidate. Cancel and
-reissue to another peer at ~100 ms rather than 1000 ms — a 10×
-faster reaction. The memo has this as an implicit TODO ("How to
-detect X"); the branch's `estBurstS` machinery is exactly the
-sensor.
+**The improvement.** Monitor each active fetch's throughput
+(`1/estBurstS` — recall `estBurstS` is seconds-per-byte). If it drops
+below (say) 25% of its recent-history value after commitment —
+equivalently, `estBurstS` *rises* above ~4× — treat as a slow-loris
+candidate. Cancel and reissue to another peer at ~100 ms rather than
+1000 ms — a 10× faster reaction. The memo has this as an implicit
+TODO ("How to detect X"); the branch's `estBurstS` machinery is
+exactly the sensor.
 
 **Cost.** Small STM tracking per active fetch. False positives are
 possible if a peer's throughput legitimately varies (congestion
-event), so require sustained low `estBurstS` — reduce the sample
-period for active fetches (say 100 ms), giving detection at
-~300 ms.
+event), so require the collapse to be *sustained* (throughput stays
+low / `estBurstS` stays high) — reduce the sample period for active
+fetches (say 100 ms), giving detection at ~300 ms.
 
 **Adversarial note (pacing attack).** An adversary can defeat this
 specific threshold by pacing delivery just above the trigger —
-delivering at (say) 26% of "recent-history value" indefinitely.
-`estBurstS` doesn't drop below the threshold; the coarse 1 s
-timeout eventually fires but the adversary has stretched delivery
-over much of L_diff. The fusion section below discusses the
-cross-check: *delivery-progress rate* (wire-level bytes/sec) is a
-complementary signal that catches pacing attacks — a peer whose
-advertised `estBurstS` is fine but whose actual wire-delivery
-rate stays low is manipulating one signal.
+holding throughput at (say) 26% of its recent value indefinitely, so
+it never crosses the 25% floor (`estBurstS` stays just under the ~4×
+rise threshold). The coarse 1 s timeout eventually fires, but the
+adversary has stretched delivery over much of L_diff. The fusion
+section below discusses the cross-check: *delivery-progress rate*
+(wire-level bytes/sec) is a complementary signal that catches pacing
+attacks — a peer whose advertised `estBurstS` looks fine but whose
+actual wire-delivery rate stays low is manipulating one signal.
 
 ### Improvement #4: Progressive escalation instead of fixed strategy
 
@@ -410,8 +427,9 @@ pressure, network trouble, unusual load), the same strategy might
 not deliver in time.
 
 **The improvement.** Start with the memo's low-egress scheme.
-Monitor progress. If we're halfway through L_diff (3.5 s) and still
->50% of payload missing, **escalate**:
+Monitor delivery progress against the fetch's own deadline (voter:
+$t_v = 7$ s; non-voter: $t = 14$ s). If it's past the halfway mark to
+that deadline with still >50% of payload missing, **escalate**:
 
 - Add chunk-hedge to big-ledger peers as well (accept the elevated
   egress cost for this round).
@@ -423,7 +441,7 @@ actually threatened. Rounds where the memo's baseline delivers in
 "spend more to make it" behaviour.
 
 **Cost.** A simple state machine + observation. The trigger
-threshold ("halfway through L_diff, >50% missing") is a design
+threshold ("past halfway to the deadline, >50% missing") is a design
 parameter to tune.
 
 ### Improvement #5: Hedging decision from measured loss rate
@@ -439,9 +457,11 @@ most transfers are loss-free and chunking barely helps.
 (Linux + `tracetcpinfo` cabal flag) to estimate per-connection
 loss rate. Adapt hedging aggressiveness:
 
-- Low $p$ (~$10^{-5}$ or lower): skip NBL chunking entirely;
-  single-shot even to NBL peers. The complexity isn't earning its
-  keep.
+- Low $p$ (~$10^{-5}$ or lower): drop the *hedging* — the redundant
+  overlapping requests whose P99 payoff has collapsed — and enlarge
+  chunks. Chunking itself may stay for its resource-bounding benefits
+  (receive-buffer footprint, cancellation granularity; tension 3), so
+  this trims hedging, not a wholesale return to single-shot.
 - Moderate $p$ (~$10^{-4}$): apply the memo's chunk-and-hedge as
   written.
 - High $p$ (~$10^{-3}$+): hedge aggressively; smaller chunks, more
@@ -466,15 +486,15 @@ egress grows unbounded.
 **The improvement.** Use `estBurstS` on the receiving side to
 inform the cancellation decision:
 
-- If the big-ledger peer's `estBurstS` is high (they're delivering
-  fast, so they can absorb a new request without penalty): *cancel
-  eagerly* when NBL delivers overlapping content.
-- If the big-ledger peer's `estBurstS` is low (they're barely
-  making progress): *cancel lazily* — sending them a cancel while
-  they're mid-stall doesn't free their kernel buffers cleanly.
+- If the big-ledger peer is delivering fast (low `estBurstS`, so it
+  can absorb a new request without penalty): *cancel eagerly* when
+  NBL delivers overlapping content.
+- If the big-ledger peer is barely making progress (high
+  `estBurstS`): *cancel lazily* — sending a cancel while it's
+  mid-stall doesn't free its kernel buffers cleanly.
 
-Symmetrically: if NBL peers have been slow but the big-ledger
-peer's `estBurstS` is climbing, prefer the big-ledger stream and
+Symmetrically: if NBL peers have been slow but the big-ledger peer is
+speeding up (`estBurstS` falling), prefer the big-ledger stream and
 cancel NBL requests for the remaining chunks.
 
 **Cost.** Small per-connection state to track the last-observed
@@ -489,7 +509,7 @@ are genuinely seed-behaving.
 
 **The improvement.** Track `estBurstS` and delivery-success history
 per big-ledger peer across rounds. A big-ledger peer that has
-consistently delivered EBs at high `estBurstS` for many recent
+consistently delivered EBs fast (low `estBurstS`) for many recent
 rounds is likely a genuine seed (well-connected, honest, adequately
 provisioned). When selecting the single-shot big-ledger peer for
 this round, prefer the historical best-performers.
@@ -697,11 +717,11 @@ rather than a raw one:
 - **#2 (chunk sizing)**: use fused estimates of RTT and
   `estBurstS`; cap chunk size by a *reliability-adjusted* BDP
   rather than raw BDP.
-- **#3 (slow-loris detection)**: `estBurstS` drop is one signal;
-  cross-check with delivery-progress rate (wire-level bytes/sec)
-  which the adversary cannot fabricate. Pacing attacks that stay
-  above the `estBurstS` threshold still show a poor wire-delivery
-  rate.
+- **#3 (slow-loris detection)**: an `estBurstS` rise (throughput
+  collapse) is one signal; cross-check with delivery-progress rate
+  (wire-level bytes/sec) which the adversary cannot fabricate. Pacing
+  attacks that keep `estBurstS` just under the rise threshold still
+  show a poor wire-delivery rate.
 - **#4 (progressive escalation)**: robust as-is (progress
   observation is direct); could optionally weight progress by peer
   reliability history to discount honest-looking but
@@ -711,8 +731,8 @@ rather than a raw one:
   at claimed-low p is suspicious) and historical stability.
 - **#6 (cancellation logic)**: `estBurstS` alone decides eager vs
   lazy cancel today; adding delivery-progress rate as a second
-  signal catches peers that report high `estBurstS` but aren't
-  actually clearing bytes.
+  signal catches peers whose `estBurstS` looks fast (low) but that
+  aren't actually clearing bytes.
 - **#7 (seed-node preference)**: reputation history is a soft
   prior; fuse with per-round `estBurstS` observation. Reputation
   earns slowly but is lost quickly on observed under-performance.
@@ -861,7 +881,7 @@ peer-metadata lookups):
 
 - **#1** needs `PeerRTT.quantile` — direct output of the cookie-echo
   scheme.
-- **#2** needs `estBurstS × PeerRTT` — both from the branch's traces.
+- **#2** needs `PeerRTT / estBurstS` (the BDP) — both from the branch's traces.
 - **#3** needs `estBurstS` monitoring with sub-second cadence — the
   current sampling period could be tightened for active fetches.
 - **#4** needs progress monitoring on active fetches, cross-referenced
