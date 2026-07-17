@@ -155,7 +155,11 @@ today).
 It has to be two things at once: **tight** enough that a pacer can't
 stall-then-look-fast, and **extensible** enough to measure a genuine
 multi-second closure. A fixed 1 s is a poor compromise — too short for a
-large honest transfer, too generous to a pacer if loosened.
+large honest transfer, too generous to a pacer if loosened. And the
+extension is not merely about *finishing* the measurement: a longer
+sustained burst accrues the byte-coverage that earns an `estBurstS` its
+confidence weight (see the appendix), so closing the window early yields
+not just a shorter estimate but a less trustworthy one.
 
 When a burst would otherwise time out mid-transfer there are two
 choices: *stop counting* (and leave honest data on the table if the peer
