@@ -389,7 +389,7 @@ needs the slowness to be systematic across our requests to that peer
 
 The cookie/promptness queue is the load-bearing structure: the gate that
 lets the burst window extend to measure an honest large closure while
-denying a pacer the same extension (above). The consistency and
+denying a pacer the same extension (the window-sizing tension above). The consistency and
 actual-vs-predicted checks sit on top of it as the *backstop*, not as a
 substitute for it. It reuses machinery already present — the t-digest and
 the cookie PSQ; what is new is gating the extension on them.
@@ -623,7 +623,7 @@ weight — and it handles the cold-start case gracefully. `SE`, meanwhile,
 is the *error bar on the estimate itself* — the uncertainty in
 `estBurstS`, and so in the predicted time-to-deliver — kept distinct from
 the tolerance band, which stays the empirical residual across honest
-peers (above). Its role is to hold the actual-vs-predicted check back
+peers (the threshold discussion above). Its role is to hold the actual-vs-predicted check back
 when a discrepancy lies within the prediction's own error bars — a thin
 estimate shouldn't convict — not to set the detection threshold.
 
