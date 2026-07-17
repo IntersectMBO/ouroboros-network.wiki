@@ -31,13 +31,15 @@ actual-vs-predicted per-fetch check, not by RTT.)
 
 One prerequisite deserves flagging up front: the estimate needs the
 datum's *size* before the fetch starts, so the protocol must **advertise
-the size** of what it offers (an EB, a closure). In Cardano that is a
-real gap — virtually no mini-protocol advertises sizes; the lone
-exception is tx-submission, where the advertised size only drives a
-*penalty* when the delivered bytes deviate too far from it. The reason is
-trust: nodes don't take each other's word, so only independent
-verification of the downloaded datum counts, and an advertised size is an
-unverified hint. That hint is a third gameable input to the estimate, and
+the size** of what it offers (an EB, a closure). In Cardano, payload sizes aren't part of
+network-layer messages by default, though a protocol is free to carry
+them on specific messages: tx-submission does, using the advertised size
+to *penalise* a peer whose delivered bytes deviate too far from it. The
+catch is trust — unless the size is bound to signed metadata (a header;
+see the size-manipulation section), an advertised size is just the peer's
+unverified word, since nodes rely on independent verification of the
+downloaded datum rather than each other's claims. Such an unverified size
+is a third gameable input to the estimate, and
 the most direct one, since the peer states it outright — a peer can win
 the fetch not by being fast but by *understating* the size (or merely
 undercutting what competitors advertise), steering us its way. The lie
@@ -156,9 +158,9 @@ ranking-specific) can. Diversity-/anti-eclipse-aware selection
 (Improvement #8) hardens the residual, but the base mechanism already does
 most of the work.
 
-## Handling advertised-size manipulation (skeleton)
+## Handling advertised-size manipulation
 
-The estimate's `size` input is advertised, hence gameable (intro). The
+The estimate's `size` input is advertised, hence gameable. The
 organising fact is that for a *hash-named* datum the content fixes the
 true size — the byte count we will actually transfer — so any
 disagreement is a provable lie once the datum is in hand; the difficulty
