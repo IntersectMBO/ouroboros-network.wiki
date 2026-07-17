@@ -218,10 +218,18 @@ is only the choice *before* the download.
   first peer's *observed progress*, never the newcomer's *claimed* smaller
   size; hedging on the claim alone rewards the lie in dynamic form.
 
-Two structural notes bound the problem. If the size is committed in
-signed metadata — an EB header or certificate — the advertisement becomes
-verifiable a priori and the lie is impossible, closing the hole for EBs
-and leaving only unattested aggregates such as closures. And the damage
+Two structural notes bound the problem. The dispute only bites on the
+expensive, pull-based *body* fetch — and headers are the opposite: small
+enough to be *pushed* (Praos and EB headers diffuse proactively), so we
+generally hold and have already validated the datum's header before
+choosing whom to fetch the body from. If that header carries the body's
+size, we can trust it outright: having verified the header — its
+signature and our usual checks — we have verified everything it commits
+to, the size included, no matter which peer pushed it. The offer is then
+checked against a value we already trust, not taken on the offering
+peer's word. That closes the hole for EBs (and Praos blocks) whose
+headers carry a size, leaving only unattested aggregates such as
+closures. And the damage
 is bounded regardless: the worst outcome of a size lie is a single
 recoverable mis-selection — caught by actual-vs-predicted, remedied by
 hedge/reset — never a failed fetch.
