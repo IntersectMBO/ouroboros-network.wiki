@@ -76,9 +76,10 @@ it already holds. They differ in how they're caught.
   hide; it ties up our fetch slot and, at scale, our concurrent-fetch
   capacity, denying us throughput cheaply (we wait on it instead of a
   good peer). Unlike pacing it doesn't fake fast — it looks slow.
-  *Caught by:* the ranking (it scores low), throughput-collapse detection
-  (`estBurstS` *rising*), and cancelling/reissuing the stalled fetch. →
-  *The bigger picture.*
+  *Caught by:* the ranking (it scores low) and throughput-collapse
+  detection (`estBurstS` *rising*) — though recourse is limited, since no
+  per-fetch cancel exists yet (only wait / reset / hedge, each a
+  trade-off). → *The bigger picture.*
 
 Those four game a single delivery measurement, and the machinery in the
 rest of this document is what catches them. A distributed blockchain
@@ -450,9 +451,19 @@ the mirror image of pacing: the peer makes no attempt to hide its
 slowness, it just accepts the fetch and trickles it, tying up our slot.
 Because it *looks* slow, the time-to-deliver ranking deprioritises it for
 free; and a peer whose `estBurstS` *rises* mid-transfer — throughput
-collapsing below a floor — is the slow-loris signature (Improvement #3),
-at which point we cancel the stalled fetch and reissue it elsewhere. So
-`estBurstS` earns its keep here in the *opposite* direction from pacing
+collapsing below a floor — is the slow-loris signature (Improvement #3).
+Answering it is harder than spotting it, though: there is no per-fetch
+cancellation today, so the *current* stuck fetch has only three imperfect
+moves — **wait** (risking the deadline), **reset the connection**
+(degrading our peer topology and, done reflexively, opening an eclipse
+surface — and a slow peer can beat the even-slower one we might draw to
+replace it), or **hedge** to another peer (Improvement #5), the most
+resource-intensive, since our socket buffers and ingress must then
+service both the slow-loris and the hedge. The deprioritisation above is
+the only lever needing no cancellation — but it is preventive (we stop
+*choosing* the peer), not curative (it can't rescue a fetch already in
+flight). So `estBurstS` earns its keep here in the *opposite* direction
+from pacing
 — flagging a peer that looks slow, not one faking fast — where
 pacing-to-look-fast can't help the adversary. The `estBurstS`-vs-RTT
 consistency check, meanwhile, is worth keeping as a sanity gate for when
