@@ -78,7 +78,65 @@ it already holds. They differ in how they're caught.
   (`estBurstS` *rising*), and cancelling/reissuing the stalled fetch. →
   *The bigger picture.*
 
-The rest of this document is the machinery behind those mitigations.
+Those four game a single delivery measurement, and the machinery in the
+rest of this document is what catches them. A distributed blockchain
+setting adds three that game the ranking *system* rather than any one
+measurement — across time, items, and identities — and these lean on
+redundancy and peer-selection layers beyond the delivery score:
+
+- **Reputation farming, then a deadline-timed defection.** Behave well to
+  earn a top rank cheaply over low-stakes rounds, then withhold the one
+  fetch that matters — an EB near its certification deadline — and revert.
+  Score-based churn reacts only to a *sustained* low score, so a single
+  withheld body — one non-first-delivery against an hour of farmed good
+  score — barely moves the peer's standing: the betrayal is close to
+  free. The defence is therefore fetch *redundancy* for
+  consensus-critical items — hedge across peers (Improvement #5) so no
+  single defector is decisive — backed by weighting a consensus-critical
+  miss far above an ordinary one in the score. Redundancy, not
+  punishment, is what protects the fetch.
+- **Surgical withholding of the critical item.** Byte-padding targets
+  *us* across a whole connection; the per-item version serves everything
+  fast except the single block/EB an adversary wants suppressed
+  (censorship, fork support). A per-peer *average* rank barely moves, so
+  the ranking alone won't flag it. The defence is protocol-level:
+  multi-source diffusion fetches the item from someone else, and a missed
+  consensus-critical fetch should weigh far above its share of the peer's
+  history. The ranking's only job is to not rate the withholder top on
+  the strength of the 99% it does serve.
+- **Baseline poisoning via Sybils.** The actual-vs-predicted threshold is
+  a p99 over a population baseline of *honest* peers; in a permissionless
+  network an adversary runs many peers and inflates that baseline until a
+  byte-padder fits under the loosened band. The impact is bounded — it
+  *desensitises* detection, it doesn't falsely accuse honest peers — and
+  it's mitigated by robust, per-subnet-capped aggregation — weight the
+  baseline by IP-prefix / ASN rather than by peer, so a Sybil cluster in
+  one subnet can't dominate it (identities are cheap, distinct network
+  locations are not) — and by capping the band with the physical
+  prediction rather than the empirical p99 alone: ramp + `estBurstS` ×
+  size is a model of delivery time, so the plausible residual (serve
+  time, loss-recovery, stalls) has a physical ceiling a poisoned baseline
+  can't inflate past.
+
+A note on the *response* rather than a distinct attack. In Cardano, churn
+is score-based: peers first to offer a header or first to serve a
+requested body score well, and the worst-scoring ~20% are evicted each
+hour and replaced with a **random** sample. (Transient failure is a
+separate, faster path — a peer that blows response timeouts under a long
+GC or under-provisioning is dropped immediately, not slowly churned.) This
+design is largely eclipse-*resistant* rather than a ratchet: the resample
+is random, so a Sybil fleet gets no better-than-proportional odds of
+backfilling a freed slot, and the worst-20% eviction is absolute, so it
+also culls the weakest of the *adversary's own* peers — even a brief local
+eclipse leaks back out as those marginal peers churn and random (mostly
+honest) draws replace them. What survives is only the patient top-scorer
+of the reputation-farming attack: an adversary can farm score to *hold* a
+hot slot, but it cannot use the churn machinery to *displace* honest peers
+or take over the set. Cheaply forcing an honest peer out isn't available —
+only expensive, on-path degradation (nation-state / ISP-tier, and not
+ranking-specific) can. Diversity-/anti-eclipse-aware selection
+(Improvement #8) hardens the residual, but the base mechanism already does
+most of the work.
 
 ## The window-sizing tension, and the gated extension that resolves it
 
