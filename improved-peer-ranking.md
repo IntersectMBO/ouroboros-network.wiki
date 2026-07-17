@@ -304,8 +304,8 @@ ride A traffic we ourselves drive.
 The aggregate estimate doesn't have this gap: those same A responses
 are *inside* the aggregate burst, so they either keep it alive (⇒
 `estBurstS` reads the slow closure rate) or, if the peer goes fully
-silent to avoid that,
-the echoes lag (⇒ caught). The fix under a per-protocol split is to keep
+silent to avoid that, the echoes lag (⇒ caught). The fix under a
+per-protocol split is to keep
 the two signals at the *same* granularity — judge B's delivery against
 echoes that ride **B**, so a silence on B costs echo-lag on B. Rule: go
 per-protocol on `estBurstS` ⇒ go per-protocol on the echo/RTT too.
@@ -341,12 +341,12 @@ is slow. A measurement bound to *that specific fetch* — direct
 completion timing (`T_wait` on the closure; next section) — catches it,
 because the padding isn't the bytes you're waiting on. And comparing
 that `T_wait` to the peer's *own* estimate upgrades detection to
-*attribution*: under padding
-the prediction is fast but the actual is slow, and `actual ≫ predicted`
+*attribution*: under padding the prediction is fast but the actual is
+slow, and `actual ≫ predicted`
 means the peer has the capacity (it's spending it elsewhere) and is
 withholding from *us* (the data-withholding threats T20/T21), not merely
-slow. Lose-lose for the
-padder: advertise fast and dribble ours ⇒ discrepancy; advertise slow to
+slow. Lose-lose for the padder: advertise fast and dribble ours ⇒
+discrepancy; advertise slow to
 match ⇒ ranked down anyway; deliver ours fast ⇒ not the attack. Caveat:
 honest confounds fire the same discrepancy — server-side serve time for
 our closure, HOL/contention on the shared bearer, stale `estBurstS`/RTT
@@ -548,3 +548,71 @@ is a nice-to-have for fast attribution, not a prerequisite. And all of
 this hardens the *prediction*: the ranking itself prefers
 directly-measured completion wherever a fetch has finished, where a pacer
 gains nothing.
+
+---
+
+## Appendix: attributing confidence to `estBurstS`
+
+An `estBurstS` built from a long, sustained transfer — one where the
+burst window kept extending across many SDUs — deserves more weight than
+one scraped from a short or paced burst. To lean on the good estimates
+and discount the thin ones, `estBurstS` needs a *confidence* attached to
+it. Two candidate measures suggest themselves — the variance of the
+`estBurstS` regression, and the number of samples it was built from — and
+the useful answer is that count is the right instinct, but for a reason
+that is structural rather than statistical.
+
+**Variance and count are not rivals.** If `estBurstS` is a fitted slope
+(or a mean rate over near-constant SDU sizes), the statistically correct
+confidence is not the raw residual variance — that is `estDeltaQVVar` —
+but the *standard error* of the estimate, `SE ≈ residual_sd / √N`, which
+already folds the residual variance and the sample count into a single
+number. So the choice between "use the variance" and "count the samples"
+is a false one: `SE` is their principled combination.
+
+**But variance — and `SE` with it — is the wrong signal for telling an
+honest estimate from a paced one, and is in fact perverse.** A metronomic
+pacer emitting perfectly regular micro-bursts produces near-zero residual
+variance, hence a tiny `SE`, and would therefore score as *high*
+confidence. Variance measures precision and consistency, not honesty or
+representativeness; a precise measurement of a gamed rate is still gamed.
+Treating low variance as a positive trust signal rewards exactly the
+regular emission a pacer can manufacture. (This is the same reason
+`estDeltaQVVar` is rejected for the tolerance band above — it measures
+the wrong thing.)
+
+**Byte-coverage is the trustworthy quality signal, for a structural
+reason.** Counting is the right instinct, with two refinements. First,
+weight by *bytes*, not raw SDU count: a flood of tiny SDUs runs an SDU
+counter up cheaply, whereas accumulated payload (`Σsize`, ideally as a
+fraction of the transfer) cannot be inflated without actually delivering
+bytes. Second — and this is the crux — coverage is trustworthy not
+because a large `N` is statistically comforting but because it is
+*downstream of the extension gate*. Under the gate, coverage can only
+accumulate by serving promptly for the whole burst, and serving promptly
+throughout is precisely what forces `estBurstS` to the true sustained
+rate (the bind). A pacer that stalls forfeits the extension, so its burst
+stays short and its coverage low. High byte-coverage therefore certifies
+a gate-vetted, sustained, prompt-served transfer — and hence an honest
+`estBurstS`, whether that honest rate is fast or slow. The coverage is
+less a confidence-in-a-number than a receipt that the gate let the
+estimate run long, which it does only for honest service; it costs one
+accumulator.
+
+**The two measures then do different jobs.** Byte-coverage is the *trust
+weight*: a thin, low-coverage estimate is shrunk toward a prior — the
+peer's long-run `estBurstS`, or a population rate — in the manner of
+empirical-Bayes shrinkage, while a high-coverage estimate is trusted as
+measured. This is how a long extended burst earns its keep — it accrues
+weight — and it handles the cold-start case gracefully. `SE`, meanwhile,
+is the *error bar on the estimate itself* — the uncertainty in
+`estBurstS`, and so in the predicted time-to-deliver — kept distinct from
+the tolerance band, which stays the empirical residual across honest
+peers (above). Its role is to hold the actual-vs-predicted check back
+when a discrepancy lies within the prediction's own error bars — a thin
+estimate shouldn't convict — not to set the detection threshold.
+
+None of this is the anti-pacing mechanism: the gate and the
+actual-vs-predicted backstop are what catch a pacer. Confidence-weighting
+only decides how much to lean on an `estBurstS` already vetted, and how
+hard to shrink a thin one toward the prior.
