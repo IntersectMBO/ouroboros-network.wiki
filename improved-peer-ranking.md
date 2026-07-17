@@ -29,6 +29,22 @@ expensive, where gaming `estBurstS` is free. A co-located peer that looks
 genuinely fast while dribbling the payload is caught by the
 actual-vs-predicted per-fetch check, not by RTT.)
 
+One prerequisite deserves flagging up front: the estimate needs the
+datum's *size* before the fetch starts, so the protocol must **advertise
+the size** of what it offers (an EB, a closure). In Cardano that is a
+real gap — virtually no mini-protocol advertises sizes; the lone
+exception is tx-submission, where the advertised size only drives a
+*penalty* when the delivered bytes deviate too far from it. The reason is
+trust: nodes don't take each other's word, so only independent
+verification of the downloaded datum counts, and an advertised size is an
+unverified hint. That hint is a third gameable input to the estimate, and
+the most direct one, since the peer states it outright — a peer can win
+the fetch not by being fast but by *understating* the size (or merely
+undercutting what competitors advertise), steering us its way. The lie
+surfaces only after the fact — the delivered size overshoots the
+advertised one, so `actual ≫ predicted` — which is exactly how
+tx-submission already polices it.
+
 So the *prediction* has to be robust: a peer must not be able to look
 good in the estimate while delivering badly. This document lays out how —
 a promptness-gated burst window that yields a trustworthy `estBurstS`,
@@ -139,6 +155,55 @@ only expensive, on-path degradation (nation-state / ISP-tier, and not
 ranking-specific) can. Diversity-/anti-eclipse-aware selection
 (Improvement #8) hardens the residual, but the base mechanism already does
 most of the work.
+
+## Handling advertised-size manipulation (skeleton)
+
+The estimate's `size` input is advertised, hence gameable (intro). The
+organising fact is that for a *hash-named* datum the content fixes the
+true size, so any disagreement is a provable lie once the datum is in
+hand — the difficulty is only the choice *before* the download.
+
+- **All advertisers agree.** No steering — the common size scales every
+  estimate identically, so ranking still turns on speed; run it normally.
+  The twist is what it means if that agreed size proves a *lie* on
+  download: no reachable peer told the truth, so either the whole
+  neighbourhood is dishonest or we are eclipsed. That is worth acting on
+  beyond demoting the advertisers — but the response (defensively
+  resampling for fresh peers to break a captured view) belongs to the
+  peer-selection / anti-eclipse layer (Improvement #8), not to the
+  delivery score. (A uniform *honest* size is entirely benign, misinforming
+  only absolute deadline-feasibility, not the peer choice.)
+- **Genuinely distinct datums** (different hashes — several VRF election
+  winners). Not equivocation; a capacity / protocol-storm question rather
+  than a size dispute. Fetch what you can, prioritising by the consensus
+  signal — which candidates the votes favour — and estimate each
+  independently.
+- **Same hash, conflicting sizes** — the weaponised case. Because the
+  hash fixes the content, a divergence is at least one peer lying.
+  - *Neutralise the incentive.* Do not let the smallest advertisement win
+    the estimate — that is the lever the attacker pulls. Feed a robust
+    aggregate size (the plurality value across advertisers, or
+    conservatively the max) into every peer's estimate, so understating
+    buys no ranking advantage and the choice falls back to measured
+    speed — i.e. prefer the higher-ranked peer, with a random tiebreak
+    among equals.
+  - *Punish after the fact.* On delivery the true size is known; a peer
+    whose advertisement was inconsistent with it is provably lying and is
+    demoted — a stronger, cleaner form of tx-submission's deviation
+    penalty (inconsistency with canonical content, not measurement noise).
+- **Conflict arrives mid-fetch** (a second peer offers the same datum at
+  a different size while the first is in flight). Same recourse as a slow
+  peer — wait, reset, or hedge — but the switch must be driven by the
+  first peer's *observed progress*, never the newcomer's *claimed* smaller
+  size; hedging on the claim alone rewards the lie in dynamic form.
+
+Two structural notes bound the problem. If the size is committed in
+signed metadata — an EB header or certificate — the advertisement becomes
+verifiable a priori and the lie is impossible, closing the hole for EBs
+and leaving only unattested aggregates such as closures. And the damage
+is bounded regardless: the worst outcome of a size lie is a single
+recoverable mis-selection — caught by actual-vs-predicted, remedied by
+hedge/reset — never a failed fetch.
 
 ## The window-sizing tension, and the gated extension that resolves it
 
