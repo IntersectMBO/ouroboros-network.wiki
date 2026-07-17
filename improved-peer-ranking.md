@@ -160,8 +160,9 @@ most of the work.
 
 The estimate's `size` input is advertised, hence gameable (intro). The
 organising fact is that for a *hash-named* datum the content fixes the
-true size, so any disagreement is a provable lie once the datum is in
-hand — the difficulty is only the choice *before* the download.
+true size — the byte count we will actually transfer — so any
+disagreement is a provable lie once the datum is in hand; the difficulty
+is only the choice *before* the download.
 
 - **All advertisers agree.** No steering — the common size scales every
   estimate identically, so ranking still turns on speed; run it normally.
@@ -178,19 +179,39 @@ hand — the difficulty is only the choice *before* the download.
   than a size dispute. Fetch what you can, prioritising by the consensus
   signal — which candidates the votes favour — and estimate each
   independently.
-- **Same hash, conflicting sizes** — the weaponised case. Because the
-  hash fixes the content, a divergence is at least one peer lying.
-  - *Neutralise the incentive.* Do not let the smallest advertisement win
-    the estimate — that is the lever the attacker pulls. Feed a robust
-    aggregate size (the plurality value across advertisers, or
-    conservatively the max) into every peer's estimate, so understating
-    buys no ranking advantage and the choice falls back to measured
-    speed — i.e. prefer the higher-ranked peer, with a random tiebreak
-    among equals.
-  - *Punish after the fact.* On delivery the true size is known; a peer
-    whose advertisement was inconsistent with it is provably lying and is
-    demoted — a stronger, cleaner form of tx-submission's deviation
-    penalty (inconsistency with canonical content, not measurement noise).
+- **Same hash, conflicting sizes** — the weaponised case, and the one to
+  *decide* up front rather than defer to punishment. Because the hash
+  fixes the content there is one true size; the advertisements are noisy,
+  possibly adversarial observations of it, and a few cheap heuristics
+  narrow it down before we commit:
+  - *Corroborate, and reject outliers.* The size a plurality of
+    advertisers agree on is the likely truth; a lone dissenter — above all
+    one *below* the rest, the steering direction — is discounted, not
+    averaged in.
+  - *Bound by a class prior.* A size outside the plausible range for the
+    datum class (a closure "advertised" at kilobytes where closures run to
+    megabytes) is rejected on sight — a cheap filter for the crudest lies.
+  - *Weight by credibility when advertisers genuinely conflict.* With no
+    majority to corroborate, believe the higher-ranked, longer-honest
+    advertiser over an unknown; reputation is a prior on *truthfulness*,
+    not only speed.
+  - *Lean on the signal we measure, not the one we're told.* We measure
+    RTT ourselves; size we are merely told. So under residual size
+    uncertainty, tilt toward the peer whose advantage holds across the
+    plausible size range: a low-RTT peer wins a small datum outright and
+    is no disaster on a large one (its ramp term stays small either way),
+    whereas a far, high-throughput peer pays off only if the datum really
+    is large. This both hedges the uncertainty and defangs the lie — a far
+    peer that understates its size gains nothing, since we weight the RTT
+    we measured over the size it claims.
+
+  Rank on the estimate these produce and pick the best, random tiebreak
+  among genuine equals. The after-the-fact check is then only a backstop,
+  not the plan: on delivery the true size is known, so a peer whose
+  advertisement was inconsistent is provably lying and is demoted — a
+  stronger, cleaner tx-submission deviation penalty (inconsistency with
+  canonical content, not measurement noise) — which also feeds the
+  reputation the credibility heuristic leans on.
 - **Conflict arrives mid-fetch** (a second peer offers the same datum at
   a different size while the first is in flight). Same recourse as a slow
   peer — wait, reset, or hedge — but the switch must be driven by the
