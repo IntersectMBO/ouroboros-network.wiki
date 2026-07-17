@@ -31,9 +31,9 @@ actual-vs-predicted per-fetch check, not by RTT.)
 
 One prerequisite deserves flagging up front: the estimate needs the
 datum's *size* before the fetch starts, so the protocol must **advertise
-the size** of what it offers (an EB, a closure). In Cardano, payload sizes aren't part of
-network-layer messages by default, though a protocol is free to carry
-them on specific messages: tx-submission does, using the advertised size
+the size** of what it offers (an EB, a closure). In Cardano, payload sizes aren't carried in network-layer messages by
+default, but a protocol's message schema can mandate one — a CBOR-encoded
+field in its CDDL spec — as tx-submission does, using that advertised size
 to *penalise* a peer whose delivered bytes deviate too far from it. The
 catch is trust — unless the size is bound to signed metadata (a header;
 see the size-manipulation section), an advertised size is just the peer's
