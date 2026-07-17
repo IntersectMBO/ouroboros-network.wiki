@@ -12,8 +12,8 @@ it: a paced-slow peer *measures* slow — its delivery is exactly what
 that it is retrospective: you cannot measure a fetch you have not made,
 so to *choose* a peer before the fetch, and for chunk-sizing and
 diagnostics, we need a forward *prediction* — a time-to-deliver estimate,
-ramp(RTT) + `estBurstS` ×
-size, built from **network-mux's DeltaQ/RTT instrumentation**
+ramp(RTT) + `estBurstS` × size (hereafter *the estimate*), built from
+**network-mux's DeltaQ/RTT instrumentation**
 (`estBurstS`, seconds/byte, from its burst-SDU serialisation estimator;
 RTT from its cookie-echo window; a branch feature today, not yet on
 main). Reusing instrumentation the mux already provides, rather than new
@@ -59,17 +59,19 @@ it already holds. They differ in how they're caught.
   echoes, which only self-penalises. *Caught by:* the ranking (inflation
   self-penalises); a co-located peer that then dribbles falls to the
   per-fetch check. → *Using the RTT signals.*
-- **Pacing (idle-gap).** Deliver in tight micro-bursts split by silent
-  stalls, so a gap-based `estBurstS` counts only the fast bursts and
-  reads high while delivery is slow. *Gain:* fake high bandwidth → win
-  the fetch → dribble the payload. *Caught by:* the promptness-gated
-  burst window (silence forfeits the extension), reinforced by the
-  `estBurstS`/RTT bind. → *The window-sizing tension; The adversary bind.*
-- **Byte-padding.** Serve *other* bytes fast (other requests / filler)
-  so the aggregate `estBurstS` and RTT look great, while dribbling *our*
-  closure — targeted withholding (the data-withholding threats T20/T21).
-  *Caught by:* per-fetch completion timing and the actual-vs-predicted
-  check, churned on persistence. → *The adversary bind (byte-padding).*
+- **Pacing (idle-gap).** Time the delivery so the estimate reads *fast* —
+  a flatteringly low time-to-deliver — while the closure actually arrives
+  slowly; win the fetch on that estimate, then dribble the payload.
+  *Caught by:* the promptness-gated burst window and the adversary bind
+  (the timing trick, and why it backfires, are spelled out there). →
+  *The window-sizing tension; The adversary bind.*
+- **Byte-padding.** Make the estimate look good by serving *other*
+  traffic fast, while dribbling the closure *we* actually asked for —
+  targeted withholding (the data-withholding threats T20/T21). The
+  estimate stays flattering because it reflects the peer's aggregate
+  traffic, not our specific fetch. *Caught by:* per-fetch completion
+  timing (`T_wait`) and the actual-vs-predicted check, on persistence. →
+  *The adversary bind (byte-padding).*
 - **Slow-loris.** Accept the fetch and drip-feed it — no attempt to
   hide; it ties up our fetch slot and, at scale, our concurrent-fetch
   capacity, denying us throughput cheaply (we wait on it instead of a
@@ -112,11 +114,10 @@ redundancy and peer-selection layers beyond the delivery score:
   it's mitigated by robust, per-subnet-capped aggregation — weight the
   baseline by IP-prefix / ASN rather than by peer, so a Sybil cluster in
   one subnet can't dominate it (identities are cheap, distinct network
-  locations are not) — and by capping the band with the physical
-  prediction rather than the empirical p99 alone: ramp + `estBurstS` ×
-  size is a model of delivery time, so the plausible residual (serve
-  time, loss-recovery, stalls) has a physical ceiling a poisoned baseline
-  can't inflate past.
+  locations are not) — and by capping the band with the estimate
+  itself — a physical model of delivery time — rather than the empirical
+  p99 alone: the plausible residual (serve time, loss-recovery, stalls)
+  has a physical ceiling a poisoned baseline can't inflate past.
 
 A note on the *response* rather than a distinct attack. In Cardano, churn
 is score-based: peers first to offer a header or first to serve a
@@ -198,10 +199,10 @@ echoed at `t0 + RTT + D` gives both a front-age peak and an RTT sample of
 weakness: a silent peer's queue grows whatever its RTT was.
 
 The self-measured RTT is used heavily — as an *input*, not against
-itself. The idle-gap gamer's inflated RTT feeds the time-to-deliver
-ranking (ramp(RTT) + `estBurstS` × size) and *self-penalises*: high
-apparent RTT ⇒ high time-to-deliver ⇒ ranked down, no independent
-reference needed (the bind and bigger-picture sections, below).
+itself. The idle-gap gamer's inflated RTT feeds the estimate and
+*self-penalises*: high apparent RTT ⇒ high time-to-deliver ⇒ ranked down,
+no independent reference needed (the bind and bigger-picture sections,
+below).
 Busy-fill — keeping the burst alive with filler SDUs rather than going
 silent — is caught the other way: the filler is *counted*, so `estBurstS`
 reads the true, slow rate and the estimate ranks the peer down. (Filling
@@ -339,8 +340,8 @@ the padding carries prompt echoes (the gate stays quiet), yet your closure
 is slow. A measurement bound to *that specific fetch* — direct
 completion timing (`T_wait` on the closure; next section) — catches it,
 because the padding isn't the bytes you're waiting on. And comparing
-that `T_wait` to what the peer's *own* signals predict — ramp(RTT) +
-`estBurstS` × size — upgrades detection to *attribution*: under padding
+that `T_wait` to the peer's *own* estimate upgrades detection to
+*attribution*: under padding
 the prediction is fast but the actual is slow, and `actual ≫ predicted`
 means the peer has the capacity (it's spending it elsewhere) and is
 withholding from *us* (the data-withholding threats T20/T21), not merely
@@ -423,15 +424,15 @@ decisions are moving onto **direct completion timing** (`T_wait` /
 observed arrival). Against direct completion timing, pacing is
 **self-defeating**: the adversary's paced-slow delivery *is* the
 measured completion time, so it ranks low no matter how it games the
-per-SDU gaps. So the highest-leverage defense against estBurstS-pacing
+per-SDU gaps. So the highest-leverage defence against estBurstS-pacing
 is *not to trust `estBurstS` for the decision that pacing targets* —
 rank on observed completion, and pacing buys the adversary nothing.
 
-Even short of direct timing, ranking on *estimated* time-to-deliver —
-ramp(`PeerRTT`) + size × `estBurstS` (Improvement #1's fused metric) —
-already absorbs the idle-gap gamer, which **self-penalizes**: faking a
-low `estBurstS` by going silent forces its apparent RTT up (held
-cookies), and the RTT term then dominates its estimate, so a genuine
+Even short of direct timing, ranking on the estimate (Improvement #1's
+fused metric) already absorbs the idle-gap gamer, which
+**self-penalises**: faking a low `estBurstS` by going silent forces its
+apparent RTT up (held cookies), and the RTT term then dominates its
+estimate, so a genuine
 low-RTT/high-throughput peer always out-ranks it (higher apparent RTT ⇒
 higher time-to-deliver). This needs **no independent cross-check** — you
 never have to *distinguish* the gamer from a genuinely far peer, you
@@ -463,7 +464,7 @@ you do lean on `estBurstS`, but it shouldn't be load-bearing.
 looks risky — but it's safe because of the *role* it plays:
 
 - **Center-line, not tolerance.** It supplies the peer's *advertised*
-  rate in ramp(RTT) + `estBurstS` × size. The tolerance — how far
+  rate in the estimate. The tolerance — how far
   `actual` may exceed that — is a *separate* quantity: a high quantile
   (p99) of the residual `actual − predicted` measured across honest peers
   (the threshold discussion above). Call that honest-peer residual
@@ -502,7 +503,7 @@ discussion above).
   section); the backstop's *persistence* requirement absorbs it. Kernel
   `tcpi_rtt` is immune to your GC — a reason to prefer it for the RTT
   input where available.
-- **Lazy sampling** The RTT quantile feeding
+- **Lazy sampling.** The RTT quantile feeding
   ranking/prediction is read from the t-digest every ~1 s in
   `processIngress`, not per-SDU — preserving the finger-tree's deferred
   `<>`. (The extension gate itself is a cheap front-age / SDU-spacing
