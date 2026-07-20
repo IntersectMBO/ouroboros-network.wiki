@@ -812,49 +812,53 @@ shrinking its `estBurstS` to the average, so only a weak or eclipsed pack
 lets it through.
 
 That loss-proxy use also argues for tracking something the burst window
-currently drops: the *stalls that expire it*. A sub-threshold loss — a
-fast-retransmit, ~1 RTT, within the RTT-relative burst threshold `G`
-(see *Not tuning-free*) — is folded into `estBurstS` itself as
-a slower-but-trusted rate (and shows in its variance); but a severe
-event, a deep RTO backoff exceeding `G`, ends the burst and falls
-outside both, exactly where a loss-driven hedge matters most. So `G`
-is the loss division of labour: `estBurstS` absorbs routine recovery, the
-stall signal catches the severe tail. Track it as a
-*separate* **stall signal** — how often the peer stalls, and how long: the
-*rate and duration* of gaps long enough to expire the burst window —
-separate because the scales don't mix (millisecond per-SDU jitter versus
-100 ms–second stalls would swamp the variance if folded in). A candidate
-gap is one that expires an *open* window, and a window opens on the first
-response SDU and closes when the transfer completes — the wait *before* a
-burst is never one. This is what keeps a **blocking request** honest: the
-arbitrary idle before its pushed first response lies outside any window,
-and the echo-channel gate is self-resetting, so that long pre-response gap
-never enters the burst's accounting. One exclusion is essential: **don't
-count slow-start gaps.** A connection ramping from a
-cold congestion window — a fresh peer, or one idle long enough for
-`tcp_slow_start_after_idle` to reset `cwnd` — delivers in cwnd-limited
-windows with ~1-RTT gaps between them, normal operation rather than loss,
-so counting them would make us hedge on essentially *every* cold transfer
-(and worst on the rarely-used peers the staleness decay is already
-cooling). Gate the signal on connection warmth — the same slow-start-state
-inference the small-download section uses (idle time, or `cwnd` where
-`tcp_info` is available) — and note the tell: slow-start gaps coincide with
+currently drops: the *stalls that expire it*. `G` sets the division of
+labour. A sub-threshold loss — a fast-retransmit, ~1 RTT, within `G` (see
+*Not tuning-free*) — folds into `estBurstS` as a slower-but-trusted rate
+and shows in its variance; a severe event — a deep RTO backoff exceeding
+`G` — ends the burst and escapes both, exactly where a loss-driven hedge
+matters most. So `estBurstS` absorbs the routine recovery, and a separate
+signal must catch the severe tail.
+
+Track that as a *separate* **stall signal**: the *rate and duration* of
+gaps long enough to expire the burst window — separate because the scales
+don't mix (millisecond per-SDU jitter would swamp 100 ms–second stalls if
+folded into the variance). A candidate gap must expire an *open* window —
+one that opens on the first response SDU and closes when the transfer
+completes — so the wait *before* a burst never counts. That is what keeps
+a **blocking request** honest: the arbitrary idle before its pushed first
+response lies outside any window, and the echo-channel gate is
+self-resetting, so that pre-response gap never enters the burst's
+accounting.
+
+One exclusion is essential: **don't count slow-start gaps.** A connection
+ramping from a cold congestion window — a fresh peer, or one idle long
+enough for `tcp_slow_start_after_idle` to reset `cwnd` — delivers in
+cwnd-limited windows with ~1-RTT gaps between them: normal operation, not
+loss. Counting them would make us hedge on essentially *every* cold
+transfer, worst on the rarely-used peers the staleness decay is already
+cooling. Gate the signal on connection warmth (the same slow-start-state
+inference the small-download section uses — idle time, or `cwnd` where
+`tcp_info` is available); the tell is that slow-start gaps coincide with
 *rising* throughput as `cwnd` grows, the opposite of a loss stall's
-collapse. It is
-cause-agnostic: link congestion, peer-side GC and adversarial pacing all
-mean the same for the decision — "this peer is stalling: hedge away, rank
-down" — and disentangling them is the backstop/bind/independent-RTT's job,
-not the counter's. Use it under the same asymmetric rule as the variance:
-high → hedge more / rank down, never letting stall *absence* raise
-confidence or drop a hedge (a metronomic pacer stalls-free on purpose).
+collapse.
+
+The signal is cause-agnostic: link congestion, peer-side GC, and
+adversarial pacing all mean the same for the decision — "this peer is
+stalling: hedge away, rank down" — and disentangling them is the
+backstop/bind/independent-RTT's job, not the counter's. Use it under the
+same asymmetric rule as the variance: high → hedge more / rank down, but
+never let stall *absence* raise confidence or drop a hedge (a metronomic
+pacer stalls-free on purpose).
+
 Two side-benefits: it makes an idle-gap pacer's between-burst silence
 *visible* — today that silence escapes both `estBurstS` and the in-burst
-variance — reinforcing the gate and the bind; and it completes the
-portable loss proxy (variance for minor loss, stalls for severe), keeping
-the fetch scheme's hedging fallback Linux-free. Cost is an O(1) counter on
-the same `last_update` timestamp; the one confound is your *own* GC — it
-delays your timestamp of the resumption and mis-blames the peer — absorbed
-as for the gate by the persistence requirement.
+variance — reinforcing the gate and the bind; and it completes the portable
+loss proxy (variance for minor loss, stalls for severe), keeping the fetch
+scheme's hedging fallback Linux-free. The cost is an O(1) counter on the
+same `last_update` timestamp; its one confound is our *own* GC — it delays
+our timestamp of the resumption and mis-blames the peer — absorbed, as for
+the gate, by the persistence requirement.
 
 The stall signal *aggregated across peers* is also a common-mode reject
 for that self-pause confound — and better than persistence, because it
