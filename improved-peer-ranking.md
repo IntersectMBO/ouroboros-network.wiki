@@ -296,11 +296,10 @@ catch: the short burst carries low coverage and shrinks to the prior
 pacer its rank.
 
 The cookie queue plays a different role. The network-mux cookie mechanism
-(a branch feature today, not yet on main) piggybacks cookies on our
-outbound SDUs, and the still-unechoed ones sit in a queue (the cookie PSQ)
-whose matched echoes yield the RTT — its primary job; it doubles as a
-second, echo-side liveness gate (*Using the RTT signals*). Both uses need
-cookies in flight — bidirectional / keep-alive traffic, or a cookie
+piggybacks cookies on our outbound SDUs, and the still-unechoed ones
+sit in a queue (the cookie PSQ) whose matched echoes yield the RTT — its primary job;
+it doubles as a second, echo-side liveness gate (*Using the RTT signals*).
+Both uses need cookies in flight — bidirectional / keep-alive traffic, or a cookie
 injected into a long download (*Download liveness needs no cookies*). In a
 plain fetch our outbound is sparse, so the queue drains after that first
 echo: there the SDU spacing carries the gate and the coverage penalty
