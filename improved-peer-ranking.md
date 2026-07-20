@@ -1168,15 +1168,47 @@ the peer is next read or updated, no timer or sweep. And it is
 adversarially clean — reverting to the population *average* is the neutral
 "average until proven" default, so a peer gains nothing by going quiet and
 must re-earn a fast estimate by delivering (which the bind measures
-honestly), while equally a peer is not condemned forever on stale bad data
-once conditions may have moved.
+honestly); equally, a peer is not condemned forever on stale bad data once
+conditions may have moved. This closes the persistent pacer's last refuge:
+having warmed its `estBurstS` over a long paced session, it cannot bank
+that warmth by falling silent — the decay walks it back to average, and
+re-warming means delivering again, which re-exposes it to `T_wait`.
 
-A tuning judgment, and a possible extension: `T_person` need not carry the
-personalisation all the way to the population rate. Because a
-well-provisioned nearby peer tends to stay one, decaying `μ_p` only
-*partially* — toward a blend of its own history and the population, rather
-than fully to the population — keeps a useful prior across gaps while
-still discounting stale confidence. How far to decay is the knob.
+**A tuning judgment, and a possible extension.** `T_person` need not carry
+the personalisation all the way to the population rate. A peer's rate has a
+*durable* part (its provisioning, its distance) and a *transient* part
+(momentary congestion); full decay forgets both, resetting a
+well-provisioned nearby peer to the average over an idle hour and forcing
+it to re-learn what never changed. Retain a fraction instead — decay `μ_p`
+toward a blend, not fully to the population:
+
+```
+μ_p_eff = d·μ_p + (1−d)·[ρ·μ_p + (1−ρ)·population],   d = exp(−Δt / T_person)
+```
+
+so it rests at `ρ·μ_p + (1−ρ)·population` at long idle. `ρ ∈ [0,1]` is how
+far to decay: `ρ = 0` is the full reset above, `ρ = 1` disables it.
+
+A *fixed* `ρ > 0` carries an adversarial cost, though: it reopens the
+pacer's refuge in proportion. A warmed `μ_p` now rests at `ρ·warm +
+(1−ρ)·population`, so a pacer banks fraction `ρ` of its gamed warmth across
+an idle gap — once its own `T_wait` record has gone stale — and re-enters
+pre-fetch ranking above average; bounded, since `T_wait` re-catches it on
+the next fetch, but real. The fix is to make `ρ` **earned per peer** rather
+than a global constant: nudge it up a small step on every fetch that
+completes *on time* (additive, to a cap `ρ_max < 1`) and cut it hard on any
+*miss* — a late or failed delivery, *regardless of cause*, with no attempt
+to tell an accidental slip from a betrayal (multiplicative, e.g. `ρ → 0`).
+This AIMD shape — slow to earn, fast to revoke — makes retention a
+*reliability privilege*: only a peer with a sustained on-time record keeps
+its warm prior across a gap, while a pacer or defector never accumulates
+`ρ` (a single miss zeroes it), so its warmth still decays fully to average
+and the refuge stays shut for exactly the peers it should. It inherits the
+usual reputation-farming shape — build `ρ`, then spend it on one defection
+— but `ρ` adds only a bounded across-gap nudge to the record farming
+already buys, and the hard cut denies a second. Calibrate the step, cap,
+and cut like `k`, leaning conservative: a wrongly-slashed `ρ` costs only a
+fall back to the safe full-decay default, to be re-earned.
 
 ### Idle-gap and busy-fill, re-derived from shrinkage
 
