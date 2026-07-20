@@ -297,22 +297,18 @@ pacer its rank.
 
 The cookie queue plays a different role. The network-mux cookie mechanism
 (a branch feature today, not yet on main) piggybacks cookies on our
-outbound SDUs; the peer echoes them, and the still-unechoed cookies sit in
-a queue (the cookie PSQ) whose matched echoes yield the RTT — its primary
-job. It doubles as a **liveness gauge** — a peer that stops echoing lets the
-gap since its last echo grow, which ends the burst just as data-side
-silence does (a second gate; *Using the RTT signals*) — but that reading
-is live only while cookies are in flight: bidirectional / keep-alive
-traffic, or a cookie injected periodically into a long download (*Download
-liveness needs no cookies*). In a plain fetch our outbound is sparse, so the queue drains
-after that first echo and the SDU spacing carries the gate. Where cookies
-do keep flowing, a peer that holds its echoes and releases them late
-produces inflated RTT *samples*, which the t-digest folds into its
-quantile — raising the `ramp(RTT)` term (a real ranking penalty, *Using
-the RTT signals*, not a diagnostic). The front-age of an unechoed cookie
-is a separate matter — a liveness trend, not a t-digest sample, so it
-can't be queried as a quantile. Both need cookie traffic, so on a plain
-fetch it is the coverage penalty that catches a silent pacer. The spacing threshold has one honest hazard — a loss/RTO briefly stalls
+outbound SDUs, and the still-unechoed ones sit in a queue (the cookie PSQ)
+whose matched echoes yield the RTT — its primary job; it doubles as a
+second, echo-side liveness gate (*Using the RTT signals*). Both uses need
+cookies in flight — bidirectional / keep-alive traffic, or a cookie
+injected into a long download (*Download liveness needs no cookies*). In a
+plain fetch our outbound is sparse, so the queue drains after that first
+echo: there the SDU spacing carries the gate and the coverage penalty
+catches a silent pacer. Where cookies do keep flowing, holding echoes back
+only inflates the peer's RTT samples, and so its `ramp(RTT)` term — a real
+ranking penalty, not a diagnostic (*Using the RTT signals*).
+
+The spacing threshold has one honest hazard — a loss/RTO briefly stalls
 the in-order stream and could trip it — but this is a *measurement*
 hazard, not a hole in anti-gaming (which rests on coverage, the bind and
 the backstop, not the gate; see the appendix). RTT-relative sizing handles
