@@ -997,10 +997,10 @@ no more. For a candidate peer `p` and a datum of (robust-aggregate) size
 
 ```
 estBurstS_p^ = w·estBurstS_raw + (1−w)·μ_p
-with `w = cov / (cov + k)` (`k` a
+with w = cov / (cov + k)
 ```
 
-coverage scale — see *Setting the coverage scale `k`* below); form the
+`k` a coverage scale — see *Setting the coverage scale `k`* below); form the
 estimate
 
 ```
