@@ -1030,12 +1030,20 @@ prior), not optimistically fast. Exploration still happens — average peers
 are chosen sometimes and then measured by `T_wait` — it is simply not
 handed out as a bonus.
 
-Confidence-weighting is not the *conviction* step — the actual-vs-predicted
-backstop convicts a pacer that reaches a fetch — but it is what *denies* a
-pacer a trusted top rank in the first place: a paced estimate is thin, so
-coverage shrinks it to the prior. The subsections below make that precise,
-and the last shows it holds against a rational pacer whatever the window
-threshold.
+Confidence-weighting is not the *conviction* step; it and direct `T_wait`
+are two halves of one box, guarding different regimes. Where no fetch has
+completed — choosing a peer, chunk-sizing, diagnostics — coverage-shrinkage
+rules, so a cheap fast reading cannot buy a top rank (a thin paced estimate
+shrinks to the prior). Where a fetch *has* completed, `T_wait` rules, and a
+peer is ranked on how slowly it actually delivered, pacing and all. So a
+pacer is capped at average while unproven and ranked slow once measured —
+never a trusted top rank at either stage, and warming up its `estBurstS`
+over a long paced session does not help, since that same session stamps a
+slow `T_wait` on every fetch and `T_wait` outranks the estimate. The
+actual-vs-predicted backstop sits on top of both as the *attribution* that
+escalates a persistent gap from deprioritise to demote/churn. The
+subsections below make this precise, and the last shows it holds against a
+rational pacer whatever the window threshold.
 
 ### Setting the coverage scale `k`
 
@@ -1205,6 +1213,23 @@ coverage-shrinks-to-average — the adversary is factored out of the
 threshold choice entirely. This is the rigorous footing under the
 bind section's two attacks: they are not separately-patched holes but the
 two branches of one dilemma that shrinkage closes at once.
+
+One qualification keeps this honest. "Shrinks to the prior" is the
+*thin*-history reading: coverage accumulates (*Setting the coverage scale
+`k`*), so a *persistent* idle-gap pacer — one that has delivered enough
+fast micro-bursts to build up `cov` — warms its estimate back toward that
+fast within-burst rate and no longer sits at the average. This is not a
+second byte-padding, and not a hole the bind misses. Going silent is
+exactly what the bind catches: the idle-gaps starve the echoes, and the
+delivery is *actually* slow (the idle time is real), so measured `T_wait`
+and the actual-vs-predicted backstop rank the peer down regardless of what
+its `estBurstS` has warmed to. The staging is the point — coverage-
+shrinkage denies a *thin* pacer the top rank up front, and the bind and
+measured completion catch one that has delivered enough volume to escape
+the shrinkage. Byte-padding stays the *one* escape from the bind proper
+precisely because only it keeps echoes flowing, on the padding, while
+withholding the closure we asked for — a persistent idle-gap pacer that
+filled its silences to do the same would simply *be* byte-padding.
 
 Two consequences close the loop. First, because `G` buys no anti-pacing, a
 *tight* `G` is pure downside: an honest far peer's ~1-RTT loss-recovery
