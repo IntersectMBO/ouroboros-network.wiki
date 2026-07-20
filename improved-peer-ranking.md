@@ -1,10 +1,26 @@
 # Robust peer ranking by delivery quality
 
-The goal is to rank upstream peers by how quickly they will *actually*
-deliver what we fetch — EB bodies, closures — so fetch logic can route to
+This document is an attempt at a detailed investigation of the problem
+of how to rank our peers for the purpose of issuing various requests
+in the hope that they are fulfilled in the most timely fashion to meet
+various protocol deadlines. A substantial development is laid out,
+based on reasonable heuristics, efficiency and trust concerns, and principled
+analytical devices are leveraged in the pursuit of that goal.
+Discussions of various hazards, tradeoffs and caveats, which are inherent
+in a trustless and permission-less environment of the Cardano network, are provided and which
+also inform and supplement this analysis, and leave some issues deserving future
+enhancements identified.
+The departure point is given a node with some connected peers and a request which
+needs fulfillment, and several peers which could be burdened with the task,
+which one(s) should we select. What is needed to answer this question is, especially
+in the light of data-demanding protocols such as Leios, a sophisticated ranking
+system which exhibits a predictive power and which is adversarially robust.
+The metric we are most immediately concerned with is to rank those peers
+by how quickly we expect them to *actually*
+deliver what we want to fetch — EB bodies, closures — so fetch logic can route to
 the best and demote the worst (feeding the improvements proposed in
 `leios-fetch-scheme.md` — Improvement #1's peer classification,
-adaptive chunk sizing, and the like). The ground truth is
+adaptive chunk sizing, and the like). The posterior ground truth is
 **directly-measured completion time** — `T_wait`, the observed
 request-to-full-reply timing — and where a fetch has completed we rank on
 it: a paced-slow peer *measures* slow — its delivery is exactly what
@@ -12,45 +28,43 @@ it: a paced-slow peer *measures* slow — its delivery is exactly what
 that it is retrospective: you cannot measure a fetch you have not made,
 so to *choose* a peer before the fetch, and for chunk-sizing and
 diagnostics, we need a forward *prediction* — a time-to-deliver estimate,
-ramp(RTT) + `estBurstS` × size (hereafter *the estimate*), built from
+`ramp(RTT)` + `estBurstS` × `size` (hereafter *the estimate*), built from
 **network-mux's DeltaQ/RTT instrumentation**
 (`estBurstS`, seconds/byte, from its burst-SDU serialisation estimator;
 RTT from its cookie-echo window; a branch feature today, not yet on
-main). Reusing instrumentation the mux already provides, rather than new
-plumbing, has a catch: the throughput input `estBurstS` is adversarially
+main). Leveraging that instrumentation has a catch: the throughput input `estBurstS` is adversarially
 gameable — a peer can pace its SDUs so `estBurstS` reads fast (high
 apparent bandwidth) while it dribbles our data, earning a rank it doesn't
 deserve and winning traffic it then serves slowly. (RTT is manipulable
 too, but asymmetrically: a peer can't *fake* the cookie-echo RTT low — it
-can't echo faster than the round-trip — so cheap manipulation only
-*inflates* it, which self-penalises by raising its time-to-deliver.
-Lowering its **actual** RTT means co-locating near the victim: real, but
-expensive, where gaming `estBurstS` is free. A co-located peer that looks
-genuinely fast while dribbling the payload is caught by the
-actual-vs-predicted per-fetch check, not by RTT.)
+can't echo faster than the real round-trip — so cheap manipulation only
+*inflates* it, which self-penalises by raising its time-to-deliver, especially
+for small transfers, as described later. Lowering its **actual** RTT
+means co-locating near the victim: real, but expensive, where gaming
+`estBurstS` is free. A co-located peer that looks genuinely fast while
+dribbling the payload is caught by the actual-vs-predicted per-fetch check,
+not by RTT.)
 
 One prerequisite deserves flagging up front: the estimate needs the
 datum's *size* before the fetch starts, so the protocol must **advertise
 the size** of what it offers (an EB, a closure). In Cardano, payload sizes aren't carried in network-layer messages by
 default, but a protocol's message schema can mandate one — a CBOR-encoded
-field in its CDDL spec — as tx-submission does, using that advertised size
-to *penalise* a peer whose delivered bytes deviate too far from it. The
-catch is trust — unless the size is bound to signed metadata (a header;
-see the size-manipulation section), an advertised size is just the peer's
-unverified word, since nodes rely on independent verification of the
-downloaded datum rather than each other's claims. Such an unverified size
-is a third gameable input to the estimate, and
-the most direct one, since the peer states it outright — a peer can win
+field in its CDDL spec. The catch is trust — unless the size is bound
+to signed metadata (a header; see the size-manipulation section),
+an advertised size is just the peer's unverified word, since nodes rely
+on independent verification of the downloaded datum rather than each
+other's claims. Such an unverified size is a third gameable input to the estimate,
+and the most direct one, since the peer states it outright — a peer can win
 the fetch not by being fast but by *understating* the size (or merely
 undercutting what competitors advertise), steering us its way. The lie
 surfaces only after the fact — the delivered size overshoots the
-advertised one, so `actual ≫ predicted` — which is exactly how
-tx-submission already polices it.
+advertised one, so `actual ≫ predicted` — the same delivered-vs-advertised
+deviation tx-submission already penalises.
 
 So the *prediction* has to be robust: a peer must not be able to look
 good in the estimate while delivering badly. This document lays out how —
 a promptness-gated burst window that yields a trustworthy `estBurstS`,
-why ranking on time-to-deliver makes a gamer self-penalise, and an
+why ranking on time-to-deliver estimate makes a gamer self-penalise, and an
 actual-vs-predicted backstop that audits the estimate against measured
 `T_wait` and churns consistently-off peers. The hierarchy throughout is
 that direct measured completion is the preferred basis: the peer ranking
@@ -109,7 +123,7 @@ redundancy and peer-selection layers beyond the delivery score:
   earn a top rank cheaply over low-stakes rounds, then withhold the one
   fetch that matters — an EB near its certification deadline — and revert.
   Score-based churn reacts only to a *sustained* low score, so a single
-  withheld body — one non-first-delivery against an hour of farmed good
+  withheld body — one non-first-delivery against hours of farmed good
   score — barely moves the peer's standing: the betrayal is close to
   free. The defence is therefore fetch *redundancy* for
   consensus-critical items — hedge across peers (Improvement #5) so no
@@ -138,7 +152,7 @@ redundancy and peer-selection layers beyond the delivery score:
   p99 alone: the plausible residual (serve time, loss-recovery, stalls)
   has a physical ceiling a poisoned baseline can't inflate past.
 
-A note on the *response* rather than a distinct attack. In Cardano, churn
+A note on the *response* rather than a distinct attack. Currently in `cardano-node`, churn
 is score-based: peers first to offer a header or first to serve a
 requested body score well, and the worst-scoring ~20% are evicted each
 hour and replaced with a **random** sample. (Transient failure is a
@@ -170,7 +184,7 @@ is only the choice *before* the download.
   estimate identically, so ranking still turns on speed; run it normally.
   The twist is what it means if that agreed size proves a *lie* on
   download: no reachable peer told the truth, so either the whole
-  neighbourhood is dishonest or we are eclipsed. That is worth acting on
+  neighbourhood is dishonest, faulty, or we are eclipsed. That is worth acting on
   beyond demoting the advertisers — but the response (defensively
   resampling for fresh peers to break a captured view) belongs to the
   peer-selection / anti-eclipse layer (Improvement #8), not to the
@@ -242,86 +256,113 @@ Requests are small — often a single SDU — but responses arrive as a
 *burst* of many SDUs, and the cookie on our request is echoed back on
 that burst. The *first* response SDU's echo gives the RTT sample; the
 follow-up SDUs of the same burst feed `estBurstS`, the serialisation
-rate. That poses the question the burst window exists to answer: for how
+rate. A *blocking* request is the exception — we subscribe and the peer
+pushes its first SDU only once it has a block, so that echo's round-trip
+times the idle wait, not the network. Such a sample lands in the far tail,
+which the robust RTT read already discounts: we take `RTT_hi` at the
+p80–85 quantile — not p99 — precisely so a tail poisoned by GC pauses and
+hiccups does not move it, and a blocking-wait round-trip is just one more
+such tail value. The wait itself is no stall either, since the window
+opens only on that first SDU (see the stall signal). That poses the
+question the burst window exists to answer: for how
 long do we keep attributing incoming SDUs to *this* response's burst —
 counting them toward its throughput — before a new SDU counts as a fresh
-exchange instead? That horizon is **`rttBurstMaxAge`** (hard-coded 1 s
-today).
+exchange instead?
 
-It has to be two things at once: **tight** enough that a pacer can't
-stall-then-look-fast, and **extensible** enough to measure a genuine
-multi-second closure. A fixed 1 s is a poor compromise — too short for a
-large honest transfer, too generous to a pacer if loosened. And the
-extension is not merely about *finishing* the measurement: a longer
-sustained burst accrues the byte-coverage that earns an `estBurstS` its
-confidence weight (see the appendix), so closing the window early yields
-not just a shorter estimate but a less trustworthy one.
+Its job is *accurate measurement*, not anti-pacing. It must extend far
+enough to let a genuine multi-second closure accrue the byte-coverage
+that earns an `estBurstS` its confidence weight (the appendix) — closing
+early yields not just a shorter estimate but a less trustworthy one —
+while stopping short of folding a *severe* stall (a deep RTO backoff) into
+the rate, which should register as a stall event instead (below). A fixed
+value serves neither end, because it is wrong across the RTT
+spectrum rather than scaled to the peer (see *Not tuning-free*). And the
+window is *not* what denies a pacer — a pacer is caught regardless of the
+threshold (see the appendix), so the anti-gaming rests on coverage,
+the bind and the actual-vs-predicted backstop.
 
-When a burst would otherwise time out mid-transfer there are two
-choices: *stop counting* (and leave honest data on the table if the peer
-was good and the stream healthy), or *keep extending* the deadline while
-the peer is still actively serving. The second is the gate — **extend
-while the peer serves promptly, end the window when it goes quiet**.
+There is no fixed timeout to reach, then — the window **extends while the
+peer keeps serving and ends when it goes quiet**. That is the gate. For a
+fetch, where the peer streams a one-way response, "still serving" is read
+directly off the **incoming SDU spacing**: attribute SDUs to the burst
+while successive SDUs arrive within the RTT-relative spacing threshold `G`;
+a longer gap means the peer has stopped, and the burst ends there. A silent
+pacer's burst ends here too — but ending it is *measurement*, not the
+catch: the short burst carries low coverage and shrinks to the prior
+(appendix), and that shrinkage — at any threshold — is what costs the
+pacer its rank.
 
-"Serving promptly" can be read off network-mux's cookie mechanism (a
-branch feature today, not yet on main): we piggyback cookies on our
-outbound SDUs, the peer echoes them back, and the still-unechoed cookies
-sit in a queue — the cookie PSQ — whose matched echoes yield the RTT
-samples. Repurposing that queue as a *liveness gauge* is the new part: a
-peer echoing promptly keeps its oldest outstanding cookie young; a peer
-gone quiet lets the oldest cookie age and the queue grow. So there are
-two readings of "serving promptly":
-
-- **Cookie echoes** (general): extend while the cookie queue isn't
-  growing / its oldest cookie isn't aging.
-- **Incoming SDU spacing** (one-directional download, where our
-  cookie-carrying outbound is sparse): extend while successive SDUs
-  arrive within a tight back-to-back max-spacing.
-
-Either way an honest large closure keeps the window open (its SDUs /
-echoes keep coming) while a pacer that goes silent to game the estimate
-forfeits the extension. The tight spacing has one honest hazard — a loss
-/ RTO briefly stalls the in-order stream and can trip it — so the
-*anti-gaming* does not rest on the gate alone: it rests on the
-actual-vs-predicted backstop (below), which tolerates a one-off trip and
-churns only a peer whose delivery is *consistently* worse than its
-advertised rate.
+The cookie queue plays a different role. The network-mux cookie mechanism
+(a branch feature today, not yet on main) piggybacks cookies on our
+outbound SDUs; the peer echoes them, and the still-unechoed cookies sit in
+a queue (the cookie PSQ) whose matched echoes yield the RTT — its primary
+job. It doubles as a **liveness gauge** — a peer that stops echoing lets the
+gap since its last echo grow, which ends the burst just as data-side
+silence does (a second gate; *Using the RTT signals*) — but that reading
+is live only while cookies are in flight: bidirectional / keep-alive
+traffic, or a cookie injected periodically into a long download (*Download
+liveness needs no cookies*). In a plain fetch our outbound is sparse, so the queue drains
+after that first echo and the SDU spacing carries the gate. Where cookies
+do keep flowing, a peer that holds its echoes and releases them late
+produces inflated RTT *samples*, which the t-digest folds into its
+quantile — raising the `ramp(RTT)` term (a real ranking penalty, *Using
+the RTT signals*, not a diagnostic). The front-age of an unechoed cookie
+is a separate matter — a liveness trend, not a t-digest sample, so it
+can't be queried as a quantile. Both need cookie traffic, so on a plain
+fetch it is the coverage penalty that catches a silent pacer. The spacing threshold has one honest hazard — a loss/RTO briefly stalls
+the in-order stream and could trip it — but this is a *measurement*
+hazard, not a hole in anti-gaming (which rests on coverage, the bind and
+the backstop, not the gate; see the appendix). RTT-relative sizing handles
+the common case: a fast-retransmit gap (~1 RTT) stays under the threshold
+and folds into `estBurstS` rather than tripping it — only a severe
+RTO-scale stall ends the burst, and that is a genuine event, registered by
+the stall signal. Any residual one-off trip is absorbed by the
+actual-vs-predicted backstop (below), which churns only a peer whose
+delivery is *consistently* worse than its advertised rate.
 
 ## Using the RTT signals — and a circularity to avoid
 
-The queue is a **liveness gate** on the burst extension (above): a
-*trend* — is the peer serving *now* — read from whether the sent-cookie
-queue is growing / its oldest cookie is aging. It is deliberately *not* a
-comparison of queue duration against the self-measured RTT quantile:
-that would be circular — an adversary delaying echoes *uniformly*
-inflates the queue front-age and the measured RTT together (a cookie
-echoed at `t0 + RTT + D` gives both a front-age peak and an RTT sample of
-`RTT + D`), so the comparison never trips. The trend has no such
-weakness: a silent peer's queue grows whatever its RTT was.
+The queue's *trend* — whether echoes are still arriving — is a liveness
+reading wherever cookies are in flight, and it earns a concrete second
+gate, the exact echo-channel twin of the SDU-spacing one: alongside "time
+since the last data SDU," track **the time since the last matched echo,
+and end the burst once it exceeds `G`**. This binds coverage to RTT
+*freshness* — to keep the burst, and the trust its coverage buys, the peer
+must echo *something* within `G`, and every matched echo is a fresh RTT
+sample, so RTT is refreshed at a cadence below `G`. It cannot bank coverage
+while starving us of RTT updates (only where cookies keep flowing, of
+course — a plain fetch's queue is empty and the SDU spacing stands alone,
+above).
 
-The self-measured RTT is used heavily — as an *input*, not against
-itself. The idle-gap gamer's inflated RTT feeds the estimate and
-*self-penalises*: high apparent RTT ⇒ high time-to-deliver ⇒ ranked down,
-no independent reference needed (the bind and bigger-picture sections,
-below).
-Busy-fill — keeping the burst alive with filler SDUs rather than going
-silent — is caught the other way: the filler is *counted*, so `estBurstS`
-reads the true, slow rate and the estimate ranks the peer down. (Filling
-*fast* with non-closure bytes to hold `estBurstS` low instead is a
-different attack, byte-padding — the one escape these self-measured
-signals miss, caught by the per-fetch check; see the bind.) So the scheme
-deprioritises a gamer on self-measured signals alone.
+Two things keep this sound. First, it is a wall-clock *receive-side* gap,
+not a comparison of the oldest cookie's *age* against the self-measured
+RTT quantile — which would be circular: a peer delaying every echo
+*uniformly* inflates the front-age and the RTT together (a cookie echoed
+at `t0 + RTT + D` gives both a front-age peak and an RTT sample of
+`RTT + D`), and `G = k·RTT_hi` rises with it, so that test never trips.
+The gap sidesteps the loop because `G` is fed **only by matched echoes**,
+while the gap is measured independently of them. Second, resetting the gap
+*requires* an echo, and both of the peer's options cost it: a recent
+cookie (a low, honest sample → RTT fresh) or a stale one (a high-lag
+sample → high `RTT_hi` → ranked slow) — refresh RTT, or be ranked slow. It
+is also robust where a span would over-fire: a peer echoing recent cookies
+while abandoning a pile of old ones has *fresh* RTT and rightly does not
+trip; the gap grows only when echoes *stop*. The same `k` in `G`
+absorbs a one-RTT loss-recovery, and only an RTO-scale gap trips and
+registers as a stall event, as on the data channel.
 
-**An independent RTT reference buys cleaner attribution, not the core
+**An independent RTT reference buys cleaner, faster attribution, not the core
 defence.** A kernel `tcpi_rtt` or handshake baseline gives a
 *single-observation* tell of *adversarial app-layer echo-holding*
 (kernel RTT low, app-RTT high ⇒ the peer is sitting on cookies —
 literally the existing "app-RTT vs kernel-RTT divergence" cross-check),
 distinguishing it from an *honestly far* peer (both high). That matters
 only for escalating from *deprioritise* — which self-measured signals
-already do — to *demote/blocklist*.
+already do — to *punish/demote*. It has caveats: it needs Linux + the
+`tracetcpinfo` build flag (not portable), and the handshake baseline is
+drift-prone.
 
-Attribution isn't gated on it, though: the actual-vs-predicted
+Attribution isn't contingent on it, though: the actual-vs-predicted
 comparison (below) recovers a form of it *portably* — a persistent
 `actual ≫ predicted` identifies targeted withholding using only
 app-layer signals (direct `T_wait`, `estBurstS`, RTT), no kernel/handshake
@@ -329,12 +370,6 @@ reference. It convicts more slowly (it needs persistence to clear the
 serve_time/cold-cache confound) and it catches the attack by a different
 tell.
 
-The two attacks leak differently — idle-gap through RTT, byte-padding
-through the payload — as the bind section below sets out. So the
-independent reference's portability caveats (Linux + `tracetcpinfo`,
-design-phase, for `tcpi_rtt`; drift-prone for the handshake baseline)
-cost only the *fast, clean* attribution signal — not attribution
-outright, and certainly not the core defence.
 
 ## The adversary bind — and why aggregate `estBurstS` is a strength
 
@@ -345,7 +380,7 @@ What makes the gate sound is a genuine dilemma the adversary faces on a
   byte-rate).
 - To game a *gap-based* `estBurstS`, that idle must fall *outside*
   bursts (the burst timer expires during silence, so the stall isn't
-  counted).
+  counted against it, ie. does not *increase* `estBurstS` when it should have).
 - But idle = no SDUs = **no echoes** → the cookie queue ages / RTT
   samples inflate.
 - To keep echoes prompt, it must *fill* the idle with SDUs — but then
@@ -451,7 +486,7 @@ discrepancy; advertise slow to
 match ⇒ ranked down anyway; deliver ours fast ⇒ not the attack. Caveat:
 honest confounds fire the same discrepancy — server-side serve time for
 our closure, HOL/contention on the shared bearer, stale `estBurstS`/RTT
-— so deprioritise on a one-off and punish (demote/blocklist) only on
+— so deprioritise on a one-off and punish (demote) only on
 persistence with those ruled out.
 
 The serve-time confound is the sharpest, because it produces the *same*
@@ -483,9 +518,9 @@ needs the slowness to be systematic across our requests to that peer
 
 ## The queue is the structure — the extension gate
 
-The cookie/promptness queue is the load-bearing structure: the gate that
-lets the burst window extend to measure an honest large closure while
-denying a pacer the same extension (the window-sizing tension above). The consistency and
+The cookie/promptness queue is the key feature: the gate that
+lets the burst window extend to measure an honest large closure, which a
+quiet peer forfeits (the window-sizing tension above). The consistency and
 actual-vs-predicted checks sit on top of it as the *backstop*, not as a
 substitute for it. It reuses machinery already present — the t-digest and
 the cookie PSQ; what is new is gating the extension on them.
@@ -521,7 +556,7 @@ telemetry is available on the measuring node.
 
 The pacing attack only *matters* to the extent we use `estBurstS` as a
 proxy for **delivery quality** (peer ranking, chunk sizing). But those
-decisions are moving onto **direct completion timing** (`T_wait` /
+decisions are being offloaded onto **direct completion timing** (`T_wait` /
 observed arrival). Against direct completion timing, pacing is
 **self-defeating**: the adversary's paced-slow delivery *is* the
 measured completion time, so it ranks low no matter how it games the
@@ -530,12 +565,8 @@ is *not to trust `estBurstS` for the decision that pacing targets* —
 rank on observed completion, and pacing buys the adversary nothing.
 
 Even short of direct timing, ranking on the estimate (Improvement #1's
-fused metric) already absorbs the idle-gap gamer, which
-**self-penalises**: faking a low `estBurstS` by going silent forces its
-apparent RTT up (held cookies), and the RTT term then dominates its
-estimate, so a genuine
-low-RTT/high-throughput peer always out-ranks it (higher apparent RTT ⇒
-higher time-to-deliver). This needs **no independent cross-check** — you
+fused metric) already absorbs the idle-gap gamer, as shown above. This
+needs **no independent cross-check** — you
 never have to *distinguish* the gamer from a genuinely far peer, you
 just rank both down for their RTT; the `tcpi_rtt`/handshake anchor is
 only for *attributing* and punishing the gamer specifically. Two
@@ -611,27 +642,47 @@ discussion above).
   front-age and the SDU-spacing reading — looking like the peer stalled,
   a false extension-revocation that blames the peer for your own pause.
   Same class of false trip as a loss/RTO on the gate (the window-sizing
-  section); the backstop's *persistence* requirement absorbs it. Kernel
-  `tcpi_rtt` is immune to your GC — a reason to prefer it for the RTT
-  input where available.
+  section); the backstop's *persistence* requirement absorbs it — and,
+  more immediately, a self-pause stalls *all* peers at once, so the stall
+  signal across peers rejects it in the moment (appendix), a portable
+  check needing no kernel. Kernel `tcpi_rtt` is immune to your GC — a
+  reason to prefer it for the RTT input where available.
 - **Lazy sampling.** The RTT quantile feeding
   ranking/prediction is read from the t-digest every ~1 s in
   `processIngress`, not per-SDU — preserving the finger-tree's deferred
   `<>`. (The extension gate itself is a cheap front-age / SDU-spacing
   check, separate from the t-digest.)
-- **Not tuning-free.** The knobs are the promptness threshold (the tight
-  back-to-back SDU spacing / front-age), the backstop quantile (p99), and
-  the churn-persistence count. The tight threshold's risk is *false
-  trips* (loss/RTO, GC), not gaming — a steady-dribbler that stays just
-  under it keeps the burst extending and is then measured *slow*, which
-  is correct — and those false trips are what the backstop's persistence
-  tolerates. The knobs are physically grounded (a spacing in
-  milliseconds, an RTT, a percentile), but they still need calibration.
+- **Not tuning-free — and the promptness threshold is RTT-relative.** The
+  knobs are the promptness threshold `G` (max back-to-back SDU spacing /
+  front-age that keeps the burst extending), the backstop quantile (p99),
+  and the churn-persistence count. `G` must *scale with RTT*, not be a
+  fixed millisecond value: `G = max(floor, k · RTT_hi)`, where `RTT_hi` is
+  the high RTT quantile we already track (say p80–85) and the multiple `k`
+  (distinct from the appendix's coverage-scale `k`) is small. The quantile
+  carries the jitter, so `k` covers only the fast-retransmit recovery
+  (~1 round-trip, plus a hair for loss coinciding with an elevated RTT) —
+  not variability twice over: `k ≈ 1.5` is reasonable, whereas `k ≈ 2`
+  would double-count and risk pushing `G` up into RTO-scale, where a severe
+  stall should instead trip and register as a stall event. Floor a
+  few tens of ms (scheduling/GC jitter). A fixed absolute value strands far peers — their
+  ~1-RTT loss-recovery gaps exceed it, so honest transfers fragment into
+  low-coverage bursts that never earn a trusted `estBurstS`; scaling to
+  RTT folds a fast-retransmit into the burst as a slower-but-trusted rate,
+  while a *severe* RTO-scale stall still exceeds `G`, ends the burst,
+  and registers as a stall event. Its risk is *false trips* (a genuine
+  loss/RTO or GC), not gaming — a steady-dribbler just under it keeps
+  extending and is measured *slow*, which is correct — and those false
+  trips are what the backstop's persistence tolerates. The knobs are
+  physically grounded (an RTT multiple, a percentile, a count) but still
+  need calibration.
 - **Download liveness needs no cookies.** In a one-directional download
   the incoming-SDU-spacing gate supplies liveness directly; the *cookie*
   signal (for RTT) can go stale there — cookie-carrying outbound is
-  sparse — so inject a cookie periodically if you need a fresh RTT
-  through a long download.
+  sparse — so inject a cookie periodically (a keep-alive echo on a
+  dedicated mini-protocol) to keep a fresh RTT and to keep the sent-cookie
+  queue aging as a live gauge through a long download. This is not
+  supported today and would take some implementation effort — work this
+  analysis motivates.
 - **How the signals relate.** We compute `estBurstS` ourselves from the
   peer's SDU gaps, so a peer influences it only by pacing its own SDUs;
   the cookie echoes are an *orthogonal* measurement we control. Pacing
@@ -645,22 +696,70 @@ discussion above).
 
 ## Bottom line
 
-The window-sizing tension — tight enough to deny a pacer, extensible
-enough to measure a large closure — is resolved by gating the burst
-extension on peer promptness (cookie-echo front-age, or incoming SDU
-spacing on a download): an honest large transfer keeps the window open,
-a pacer's silence closes it. The gate is imperfect alone — a loss/RTO can
-trip the tight spacing, and steady-dribble or byte-padding slip through —
-so the anti-gaming rests on the actual-vs-predicted backstop: churn a
-peer whose delivery is *consistently* worse than its advertised rate,
-which also absorbs the gate's false trips via the consistency
-requirement. An independent RTT reference (kernel `tcpi_rtt` / handshake)
+The burst window's job is *accurate measurement*, not anti-pacing:
+gating the extension on peer promptness (cookie-echo front-age, or
+incoming SDU spacing on a download) keeps an honest large transfer's
+window open so it accrues coverage, while a genuinely quiet peer closes
+it. The threshold `G` is RTT-relative (`max(floor, k · RTT_hi)`), so a
+fast-retransmit folds into `estBurstS` and only a severe stall ends the
+burst — far peers aren't stranded by an absolute cap. Anti-gaming does
+*not* rest on the gate's tightness — a pacer is caught by coverage, the
+bind, and the actual-vs-predicted backstop whatever the threshold: churn
+a peer whose delivery is *consistently* worse than its advertised rate,
+which also absorbs the gate's false trips (loss/RTO, GC) via the
+consistency requirement. An independent RTT reference (kernel `tcpi_rtt` / handshake)
 is a nice-to-have for fast attribution, not a prerequisite. And all of
 this hardens the *prediction*: the ranking itself prefers
 directly-measured completion wherever a fetch has finished, where a pacer
 gains nothing.
 
 ---
+
+## Small downloads and slow start
+
+For a small download the estimate is `ramp(RTT)`-dominated: `estBurstS ×
+size` is negligible, so the ranking should be RTT-led and the noisy
+serialisation term given little regard — the same "lean on the signal we
+measure" logic the size-manipulation section applies to round-trip-
+dominated transfers. The complication is that `ramp` is not a fixed
+function of RTT; it depends on the connection's congestion state. Once a
+connection sits idle beyond about one RTO (Linux's
+`tcp_slow_start_after_idle`), cwnd is reset to the restart window, and the
+first `~log₂(size/IW)` round-trips are window-limited rather than
+path-limited. The same peer therefore has a one-RTT ramp warm and a
+several-RTT ramp cold — which a fixed `ramp(RTT)` cannot express, and
+which for a small fetch dominates the whole estimate.
+
+Two things follow. First, model the state rather than ignore it: we
+already keep the peer's last-use timestamp (the one driving the staleness
+decay), so idle beyond an RTO flags a likely slow-start restart, and the
+ramp is inflated by the slow-start rounds for that size — or, where
+`tcp_info`'s `tcpi_snd_cwnd` is available (the non-portable path), cwnd is
+read directly. This is partly a *real* effect, not just noise — a warm
+connection genuinely delivers a small fetch faster — so modelling it makes
+the ranking more correct, not merely less punitive; keep it a per-fetch
+ramp adjustment, though, not a rewrite of the peer's long-run `μ_p`.
+(Truly tiny transfers, `size < IW`, fit in the first window and pay no
+slow-start penalty at all; the bite is the medium-small range that spans
+several windows yet is still ramp-dominated.)
+
+Second, do not *convict* on small fetches. The actual-vs-predicted
+backstop has little discriminating power when the residual is dominated by
+connection state we cannot fully observe: a small-fetch `actual ≫
+predicted` is far more likely slow-start-after-idle than withholding.
+Reserve conviction for larger fetches, where the serialisation term — the
+one that reflects sustained withholding — dominates and `estBurstS` is
+meaningful. The size×RTT stratification already widens the band in the
+small-size bins (their honest residuals swing with connection warmth,
+inflating the per-bin p99); the rule is simply "rank small fetches, but
+don't punish on them."
+
+The confound can also be removed at the source: keeping connections warm
+(periodic keep-alives, or disabling `tcp_slow_start_after_idle` on these
+sockets) makes the ramp predictable. A node's hot upstreams may see enough
+traffic to stay warm anyway; it is the rarely-used peers — exactly the
+ones the staleness decay is already cooling — where both effects bite
+together, a peer cold in the estimate likely sitting on a cold connection.
 
 ## Appendix: attributing confidence to `estBurstS`
 
@@ -690,7 +789,75 @@ representativeness; a precise measurement of a gamed rate is still gamed.
 Treating low variance as a positive trust signal rewards exactly the
 regular emission a pacer can manufacture. (This is the same reason
 `estDeltaQVVar` is rejected for the tolerance band above — it measures
-the wrong thing.)
+the wrong thing.) Variance is not useless everywhere, though: as a *loss*
+proxy — it rises under retransmission — it earns one safe-direction use in
+the fetch scheme's portable hedging fallback
+([`leios-fetch-scheme.md`](leios-fetch-scheme.md), Improvement #5), safe
+there only because that use never acts on the *low*-variance reading a
+pacer can fake — and doubly so because the pacer able to fake that reading
+is anyway unlikely to be *selected*: its short bursts starve coverage,
+shrinking its `estBurstS` to the average, so only a weak or eclipsed pack
+lets it through.
+
+That loss-proxy use also argues for tracking something the burst window
+currently drops: the *stalls that expire it*. A sub-threshold loss — a
+fast-retransmit, ~1 RTT, within the RTT-relative burst threshold `G`
+(see *Not tuning-free*) — is folded into `estBurstS` itself as
+a slower-but-trusted rate (and shows in its variance); but a severe
+event, a deep RTO backoff exceeding `G`, ends the burst and falls
+outside both, exactly where a loss-driven hedge matters most. So `G`
+is the loss division of labour: `estBurstS` absorbs routine recovery, the
+stall signal catches the severe tail. Track it as a
+*separate* **stall signal** — how often the peer stalls, and how long: the
+*rate and duration* of gaps long enough to expire the burst window —
+separate because the scales don't mix (millisecond per-SDU jitter versus
+100 ms–second stalls would swamp the variance if folded in). A candidate
+gap is one that expires an *open* window, and a window opens on the first
+response SDU and closes when the transfer completes — the wait *before* a
+burst is never one. This is what keeps a **blocking request** honest: the
+arbitrary idle before its pushed first response lies outside any window,
+and the echo-channel gate is self-resetting, so that long pre-response gap
+never enters the burst's accounting. One exclusion is essential: **don't
+count slow-start gaps.** A connection ramping from a
+cold congestion window — a fresh peer, or one idle long enough for
+`tcp_slow_start_after_idle` to reset `cwnd` — delivers in cwnd-limited
+windows with ~1-RTT gaps between them, normal operation rather than loss,
+so counting them would make us hedge on essentially *every* cold transfer
+(and worst on the rarely-used peers the staleness decay is already
+cooling). Gate the signal on connection warmth — the same slow-start-state
+inference the small-download section uses (idle time, or `cwnd` where
+`tcp_info` is available) — and note the tell: slow-start gaps coincide with
+*rising* throughput as `cwnd` grows, the opposite of a loss stall's
+collapse. It is
+cause-agnostic: link congestion, peer-side GC and adversarial pacing all
+mean the same for the decision — "this peer is stalling: hedge away, rank
+down" — and disentangling them is the backstop/bind/independent-RTT's job,
+not the counter's. Use it under the same asymmetric rule as the variance:
+high → hedge more / rank down, never letting stall *absence* raise
+confidence or drop a hedge (a metronomic pacer stalls-free on purpose).
+Two side-benefits: it makes an idle-gap pacer's between-burst silence
+*visible* — today that silence escapes both `estBurstS` and the in-burst
+variance — reinforcing the gate and the bind; and it completes the
+portable loss proxy (variance for minor loss, stalls for severe), keeping
+the fetch scheme's hedging fallback Linux-free. Cost is an O(1) counter on
+the same `last_update` timestamp; the one confound is your *own* GC — it
+delays your timestamp of the resumption and mis-blames the peer — absorbed
+as for the gate by the persistence requirement.
+
+The stall signal *aggregated across peers* is also a common-mode reject
+for that self-pause confound — and better than persistence, because it
+acts in the moment. A self-pause (our GC, scheduler, or uplink) stalls
+*every* peer's stream at once, so a stall synchronised across a high
+fraction of active peers is common-mode — our side, or a network-wide
+event — not any peer's fault. Suppress attribution across that window (no
+gate trip, no stall count, no actual-vs-predicted sample for anyone) and
+attribute only *isolated* stalls, which are peer-specific. It is a
+portable self-pause detector (no kernel `tcpi_rtt` needed), sharpens with
+peer count (fall back to persistence when peers are few), and is
+adversarially sound: an adversary can synchronise only its own peers, so
+faking a common-mode window takes near-total control (eclipse) — and even
+then blunts only the stall signal, not the after-the-fact
+`actual ≫ predicted`.
 
 **Byte-coverage is the trustworthy quality signal, for a structural
 reason.** Counting is the right instinct, with two refinements. First,
@@ -723,7 +890,220 @@ peers (the threshold discussion above). Its role is to hold the actual-vs-predic
 when a discrepancy lies within the prediction's own error bars — a thin
 estimate shouldn't convict — not to set the detection threshold.
 
-None of this is the anti-pacing mechanism: the gate and the
-actual-vs-predicted backstop are what catch a pacer. Confidence-weighting
-only decides how much to lean on an `estBurstS` already vetted, and how
-hard to shrink a thin one toward the prior.
+**From trust weight to peer ranking.** Leaning on `estBurstS` means
+letting it move a peer's rank in proportion to the coverage behind it, and
+no more. For a candidate peer `p` and a datum of (robust-aggregate) size
+`S`: shrink the peer's *raw* `estBurstS` toward a prior `μ_p`,
+`estBurstS_p^ = w·estBurstS_raw + (1−w)·μ_p` with `w = cov / (cov + k)` (`k` a
+coverage scale — see *Setting the coverage scale `k`* below); form the
+estimate
+`ramp(RTT_p) + estBurstS_p^ · S`; rank ascending and take the lowest. Coverage enters only through `w` — `SE` stays the audit band, not
+a ranking term. Pin `μ_p` as a *separate, slower* track — a long-horizon,
+coverage-gated running estimate of the peer's rate (a population rate with
+no history), not the previous decision's shrunk output fed back (see
+*Maintaining the prior `μ_p`* below).
+
+Two properties make this the right lean. It *degrades to the trusted
+signal*: a thin `estBurstS` shrinks to the prior, so among under-measured
+peers the throughput terms coincide and the ranking separates them on
+their *measured* RTT — `estBurstS` casts a differentiating vote only once
+its coverage earns one. And it *closes the thin-sample gambit*: thin means
+low `w` and no advantage, while the only route to a trusted-*and*-fast
+`estBurstS` is sustained service, which the bind measures honestly.
+
+**Resist bandit-style optimism.** The tempting move — a UCB-type
+(upper-confidence-bound) exploration *bonus* for high-uncertainty peers —
+is backwards here, since
+an adversary can arrange to be under-measured, so the bonus rewards the
+attack. Shrinkage does the opposite: unproven is treated as *average* (the
+prior), not optimistically fast. Exploration still happens — average peers
+are chosen sometimes and then measured by `T_wait` — it is simply not
+handed out as a bonus.
+
+Confidence-weighting is not the *conviction* step — the actual-vs-predicted
+backstop convicts a pacer that reaches a fetch — but it is what *denies* a
+pacer a trusted top rank in the first place: a paced estimate is thin, so
+coverage shrinks it to the prior. The subsections below make that precise,
+and the last shows it holds against a rational pacer whatever the window
+threshold.
+
+### Setting the coverage scale `k`
+
+`k` fixes the crossover between prior and sample: at `cov = k`, `w = ½`,
+so `estBurstS_p^` is an even blend of the fresh sample and the prior —
+below `k` the prior dominates, above it the sample does. In coverage
+units (bytes), `k` is therefore "how much a peer must deliver before its
+own measurement outweighs the baseline."
+
+The low-coverage extreme is the cold-start case, handled with no special
+rule. A brand-new peer has `cov = 0`, so `w = 0` and the estimate is
+purely the prior — and with no history of its own, that prior is the
+population rate. A fresh peer is thus estimated at the typical rate:
+*average until proven*, neither optimistically fast (which would let it
+win traffic it hasn't earned, and reward anyone spinning up fresh
+identities) nor pessimistically slow (which would starve a genuine
+newcomer). As it delivers, `cov` grows, `w` rises, and the estimate
+slides continuously from that default toward the peer's own measured rate
+— the same mechanism by which a long burst earns its keep, now warming a
+cold peer up — while `μ_p` personalises from the population rate toward
+the peer's own long-run rate.
+
+Four considerations fix it:
+
+- *The principled value.* Empirical-Bayes shrinkage gives
+  `w = τ² / (τ² + σ²/cov)`, which is `cov / (cov + k)` with **`k = σ²/τ²`**
+  — `σ²` the within-peer measurement noise (per unit coverage), `τ²` the
+  between-peer spread of true rates, both estimable from data. When peers'
+  rates differ widely (`τ²` large), a little coverage already places a
+  peer against the pack, so `k` is small; when peers are alike (`τ²`
+  small), the population prior is nearly as good as any sample, so `k` is
+  large. At `cov = k` the measurement variance `σ²/cov` has fallen to the
+  prior variance `τ²`, so sample and prior are equally certain — which is
+  why that coverage is the half-trust point.
+- *A pragmatic anchor.* Absent estimates of `σ²` and `τ²`, anchor `k` to
+  the workload: a fraction of a typical transfer's bytes, so one honest
+  transfer reaches roughly half-trust and a few push `w` toward 1 — the
+  behaviour a long extended burst should earn.
+- *An adversarial floor.* A pacer emits *thin* samples, so `k` must sit
+  above the coverage one cheaply produces in a burst; anchoring it near a
+  real transfer does this for free, since reaching trust then requires
+  delivering roughly a transfer's worth, and delivering that sustained is
+  what the bind measures honestly. The ceiling is that `k` must not be so
+  large that honest peers never earn trust. Between the two, lean high —
+  in an adversarial setting, better slow to trust than easy to game.
+- *Calibration.* With `T_wait` as ground truth, backtest `k` on honest
+  historical fetches to minimise prediction error (estimate vs actual
+  `T_wait`), subject to the floor — turning "about a transfer's worth"
+  into a measured number.
+
+### Maintaining the prior `μ_p`
+
+`μ_p` is a coverage-weighted average of the peer's past `estBurstS`
+observations, maintainable two equivalent ways.
+
+The **online form** folds each new burst in one step, in the familiar
+"new = old + step × error" shape:
+
+```
+μ_p ← μ_p + η·cov·(raw − μ_p)
+```
+
+`raw − μ_p` is how far this burst's fresh estimate sits from the
+baseline; `η` is a small base rate setting the horizon (small = slow,
+long memory); and `cov` is the burst's byte-coverage, scaling the nudge
+so a fat honest burst moves the anchor while a thin sample barely does.
+The step is `η·cov`; writing `α = η·cov`, this is exactly
+`μ_p ← (1−α)·μ_p + α·raw`, a coverage-weighted EWMA. Keep `α ≤ 1` for
+stability — clamp it, or feed `cov` normalised to a typical transfer so a
+huge burst can't overshoot past `raw`.
+
+The **batch form** is the same coverage-weighting kept as running sums:
+
+```
+μ_p = Σ cov_i · raw_i  /  Σ cov_i
+```
+
+each observation weighted by its coverage, so a 10 MB burst counts 100× a
+100 kB one.
+
+Both forms are constant-space — one scalar for the EWMA, two accumulators
+for the batch mean — and retain no sample window, unlike the finger-tree
+/ t-digest the RTT *quantile* needs: a mean updates in O(1), an order
+statistic cannot without the windowed distribution.
+
+The two differ only in memory. The batch sum has *infinite* memory — an
+old burst counts as much per byte as a recent one, an unbiased lifetime
+average that will not follow a peer whose true rate drifts. The EWMA is
+the same coverage-weighting *with exponential forgetting* (what `η` buys),
+so it tracks drift; the batch sum is just its no-forgetting (`η → 0`)
+limit. Use the batch form for a stable lifetime baseline, the EWMA (or a
+windowed weighted mean) to follow genuine rate changes. Either way,
+coverage is what keeps a thin sample from moving the anchor — the same
+guard the per-decision shrinkage applies, now on the prior itself.
+
+Both forms so far forget over *observations* — a new burst decays older
+ones — which does nothing for a peer that has gone *unused*: with no new
+bursts arriving, its estimate sits frozen and grows stale as network
+conditions drift. Staleness needs decay in *wall-clock time*, not
+observation count. Two decays, keyed on the elapsed `Δt` since the peer
+was last measured, walk a stale peer back toward cold:
+
+- *Decay the trust weight.* Scale coverage by elapsed time,
+  `cov_eff = cov · exp(−Δt / T)`, so as `Δt` grows `w → 0` and the
+  estimate slides continuously back to the prior `μ_p`; `T` tracks how
+  fast conditions change. (A hard "reset to cold after `X`" is the
+  step-function special case; the exponential avoids the cliff where a
+  peer used just under `X` ago is fully trusted and just over it fully
+  cold.)
+- *Decay the personalisation.* `μ_p` is itself stale for a long-unused
+  peer, so fade it toward the population rate,
+  `μ_p_eff = d·μ_p + (1−d)·population` with `d = exp(−Δt / T_person)`. The
+  population rate is the right target because the peers you *are* using
+  keep it current, whereas `μ_p` froze when you last touched this one.
+  `T_person` is longer than `T`: a peer's characteristic rate (its
+  provisioning, its distance) is steadier than a momentary reading.
+
+With both, a long-unused peer lands back on the population estimate — it
+*starts* cold and, unused, *decays back* to cold. This stays O(1) and
+lazy: keep one `last_update` timestamp per peer and apply the decay when
+the peer is next read or updated, no timer or sweep. And it is
+adversarially clean — reverting to the population *average* is the neutral
+"average until proven" default, so a peer gains nothing by going quiet and
+must re-earn a fast estimate by delivering (which the bind measures
+honestly), while equally a peer is not condemned forever on stale bad data
+once conditions may have moved.
+
+A tuning judgment, and a possible extension: `T_person` need not carry the
+personalisation all the way to the population rate. Because a
+well-provisioned nearby peer tends to stay one, decaying `μ_p` only
+*partially* — toward a blend of its own history and the population, rather
+than fully to the population — keeps a useful prior across gaps while
+still discounting stale confidence. How far to decay is the knob.
+
+### Idle-gap and busy-fill, re-derived from shrinkage
+
+The two ways to pace — *idle-gap* and *busy-fill* from the bind section —
+are the two horns of a single dilemma, and reading them through the
+shrinkage weight (now that `k`, the prior, and what "shrunk to the prior"
+means are pinned down above) shows why the window's promptness threshold
+`G` — the max SDU spacing that keeps a burst extending — can be set purely
+for honest measurement and fairness (RTT-relative, generous enough to
+absorb a fast-retransmit; the window-sizing section), because it does
+*not* govern whether a pacer is caught. A pacer wants a *fast* `estBurstS`
+(to win selection) while *delivering slow* (to withhold); delivering slow
+needs idle time, and the only lever `G` gives is *where that idle falls*
+relative to the burst:
+
+- **Busy-fill — idle ≤ `G`.** The gaps stay *inside* the burst and are
+  counted, so `estBurstS` = Σgap/Σsize includes them and reads the true,
+  slow rate. Coverage is high, but the peer ranks slow — caught by
+  `estBurstS`.
+- **Idle-gap — idle > `G`.** Each idle *terminates* the burst, so it is
+  not counted and `estBurstS`, measured over the fast micro-bursts, reads
+  fast; but the burst is short, its byte-coverage is low, the estimate
+  shrinks to the prior `μ_p`, and the peer ranks at ~average, not top.
+  Caught by coverage — and, per the bind section, doubly, since the same
+  silence starves the echoes.
+
+The rational pacer takes the second branch (average beats slow) and lands
+at ~average — the prior of *Setting the coverage scale `k`* — **for any
+`G`.** Tightening `G` only forces smaller idles, loosening it forces
+bigger ones; the destination, a fast-but-thin estimate shrunk to the
+prior, is unchanged. So `G` decides not *whether* the pacer is caught but
+only *which* horn catches it, `estBurstS`-reads-slow or
+coverage-shrinks-to-average — the adversary is factored out of the
+threshold choice entirely. This is the rigorous footing under the
+bind section's two attacks: they are not separately-patched holes but the
+two branches of one dilemma that shrinkage closes at once.
+
+Two consequences close the loop. First, because `G` buys no anti-pacing, a
+*tight* `G` is pure downside: an honest far peer's ~1-RTT loss-recovery
+gaps exceed it, fragmenting its transfer into exactly the short,
+low-coverage, shrunk-to-average bursts a pacer produces — a tight gate
+makes an honest far peer *indistinguishable from a pacer*. Sizing `G`
+RTT-relative removes that collision while conceding nothing to the
+adversary. Second, ~average is not zero risk — a pacer shrunk to the prior
+can still win in a weak or eclipsed pack — but that residual is the
+eclipse condition that weakens every defence, is itself `G`-independent,
+and is closed after the fact by the backstop convicting a selected pacer
+on `actual ≫ predicted`.
