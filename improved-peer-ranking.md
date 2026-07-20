@@ -464,10 +464,12 @@ a different signal catches each leak.
   alive, so they fold into `estBurstS`, which then reads the honest,
   slow rate. `estBurstS` itself catches it.
 - **Idle-gap** — go silent between micro-bursts so the stalls fall
-  *outside* the burst and `estBurstS` reads fast. That same silence
-  starves the echoes: the cookie front-age grows and the RTT-quantile
-  inflates. RTT catches it — self-penalising in the ranking, and, against
-  an independent reference (kernel `tcpi_rtt` / handshake), attributable
+  *outside* the burst and the raw `estBurstS` reads fast. That backfires
+  two ways: the short bursts starve coverage, so the confidence-weighted
+  `estBurstS` shrinks back to the average; and where cookies keep flowing,
+  the silence delays their echoes and inflates the RTT quantile. Either
+  self-penalises in the ranking — and the RTT inflation, against an
+  independent reference (kernel `tcpi_rtt` / handshake), is attributable
   as app-layer echo-holding.
 
 (The queue-vs-*self*-RTT comparison stays circular — uniform echo delay
@@ -532,17 +534,17 @@ actual-vs-predicted checks sit on top of it as the *backstop*, not as a
 substitute for it. It reuses machinery already present — the t-digest and
 the cookie PSQ; what is new is gating the extension on them.
 
-**Setting the threshold for the actual-vs-predicted check.** For the
-byte-padding check (how much may `actual` exceed `predicted` before we
-act), *don't* derive the band from `estDeltaQVVar`. It's the wrong
-granularity — per-SDU micro-jitter, which ignores the correlated
-per-fetch terms (ramp-round count, loss-recovery, serve_time), so it
-under-estimates the real spread and the band comes out far too tight —
-and the wrong shape, since the residual is heavy-tailed and a σ-band
-mis-fits it. Threshold instead against an empirical high quantile (say
-p99) of the residual `actual − predicted`, from a **population baseline
-across honest peers** — not the suspect's own samples, which it can
-inflate to widen its band and hide under.
+**Setting the threshold for the actual-vs-predicted check.** The band —
+how far `actual` may exceed `predicted` before the byte-padding check acts
+— is an empirical high quantile (say p99) of the residual
+`actual − predicted`, drawn from a **population baseline across honest
+peers** rather than the suspect's own samples, which it could inflate to
+widen its band and hide under. The tracked `estDeltaQVVar` is unsuitable
+here: as per-SDU micro-jitter it is the wrong granularity — blind to the
+correlated per-fetch terms (ramp-round count, loss-recovery, serve_time),
+it under-estimates the real spread, so the band would come out far too
+tight — and the wrong shape, since the residual is heavy-tailed and a
+σ-band mis-fits it.
 
 Stratify that baseline by regime, because the residual's spread is not
 one distribution. It scales with **message size** (more bytes ⇒ more
@@ -573,14 +575,19 @@ rank on observed completion, and pacing buys the adversary nothing.
 
 Even short of direct timing, ranking on the estimate (Improvement #1's
 fused metric) already absorbs the idle-gap gamer, as shown above. This
-needs **no independent cross-check** — you
-never have to *distinguish* the gamer from a genuinely far peer, you
-just rank both down for their RTT; the `tcpi_rtt`/handshake anchor is
-only for *attributing* and punishing the gamer specifically. Two
-caveats: the ranking RTT-quantile must be high enough to *capture* the
-stall inflation (occasional long stalls hide above p80), and byte-padding
-evades it — it shows *low* RTT (see the bind). So the ordering is:
-measured completion timing closes both; the fused estimate is a good
+needs **no independent cross-check** — you never have to *distinguish* the
+gamer from an honestly slow peer; the estimate ranks both down regardless.
+The gamer is ranked down on a coverage-shrunk `estBurstS` — its short
+bursts starve coverage, so the fast rate it engineered decays to the
+average — and, where cookies keep flowing, on an RTT its silence inflates;
+an honest slow peer, on its genuine rate and RTT. So we deprioritise both
+without telling them apart, and the `tcpi_rtt`/handshake anchor is only for
+*attributing* and punishing the gamer specifically. Two caveats: for the
+RTT route to bite, the ranking quantile must be high enough to *capture*
+the stall inflation (occasional long stalls hide above p80); and
+byte-padding — a different attack — evades the estimate outright, with a
+genuinely fast `estBurstS` and *low* RTT (see the bind). So the ordering
+is: measured completion timing closes both; the fused estimate is a good
 fallback that handles idle-gap for free.
 
 That leaves `estBurstS` needing hardening only for its **residual**
@@ -644,24 +651,25 @@ discussion above).
 
 ## Smaller points
 
-- **Your own GC is a confound for the gate.** A GC pause makes you
-  timestamp echoes (and incoming SDUs) late, inflating the cookie
-  front-age and the SDU-spacing reading — looking like the peer stalled,
-  a false extension-revocation that blames the peer for your own pause.
-  Same class of false trip as a loss/RTO on the gate (the window-sizing
-  section); the backstop's *persistence* requirement absorbs it — and,
-  more immediately, a self-pause stalls *all* peers at once, so the stall
-  signal across peers rejects it in the moment (appendix), a portable
-  check needing no kernel. Kernel `tcpi_rtt` is immune to your GC — a
-  reason to prefer it for the RTT input where available.
+- **Your own GC is a confound for the gate.** A GC pause makes us
+  timestamp echoes (and incoming SDUs) late, stretching the echo gap and
+  the SDU-spacing reading — looking like the peer stalled, a false
+  extension-revocation that blames the peer for our own pause. Same class
+  of false trip as a loss/RTO (the window-sizing section). Two things
+  absorb it: the backstop's *persistence* requirement over time, and —
+  more immediately — the cross-peer **common-mode reject** (appendix),
+  since a self-pause stalls *every* peer at once, so a synchronised stall
+  is charged to us, not any peer, and suppressed (no gate trip, no stall
+  count). Both are portable; kernel `tcpi_rtt`, where available, is immune
+  to our GC anyway — a reason to prefer it for the RTT input.
 - **Lazy sampling.** The RTT quantile feeding
   ranking/prediction is read from the t-digest every ~1 s in
   `processIngress`, not per-SDU — preserving the finger-tree's deferred
-  `<>`. (The extension gate itself is a cheap front-age / SDU-spacing
+  `<>`. (The extension gate itself is a cheap echo-gap / SDU-spacing
   check, separate from the t-digest.)
 - **Not tuning-free — and the promptness threshold is RTT-relative.** The
   knobs are the promptness threshold `G` (max back-to-back SDU spacing /
-  front-age that keeps the burst extending), the backstop quantile (p99),
+  echo gap that keeps the burst extending), the backstop quantile (p99),
   and the churn-persistence count. `G` must *scale with RTT*, not be a
   fixed millisecond value: `G = max(floor, k · RTT_hi)`, where `RTT_hi` is
   the high RTT quantile we already track (say p80–85) and the multiple `k`
@@ -690,12 +698,6 @@ discussion above).
   queue aging as a live gauge through a long download. This is not
   supported today and would take some implementation effort — work this
   analysis motivates.
-- **How the signals relate.** We compute `estBurstS` ourselves from the
-  peer's SDU gaps, so a peer influences it only by pacing its own SDUs;
-  the cookie echoes are an *orthogonal* measurement we control. Pacing
-  the SDUs and starving the echoes coincide only when echoes ride the
-  measured stream — which aggregate `estBurstS` guarantees (the bind
-  section); a per-protocol split would have to preserve it.
 - **Response on detection** is cheap and low-blast-radius: the ranking
   already deprioritises a gamer; on a *persistent* actual-vs-predicted
   discrepancy, churn/demote it. It's a peer trying to look *good*, so a
@@ -704,10 +706,13 @@ discussion above).
 ## Bottom line
 
 The burst window's job is *accurate measurement*, not anti-pacing:
-gating the extension on peer promptness (cookie-echo front-age, or
+gating the extension on peer promptness (cookie-echo gap, or
 incoming SDU spacing on a download) keeps an honest large transfer's
 window open so it accrues coverage, while a genuinely quiet peer closes
-it. The threshold `G` is RTT-relative (`max(floor, k · RTT_hi)`), so a
+it. On the echo side that coverage is **paid for in RTT freshness** — a
+burst keeps accruing only while the peer keeps echoing, so it cannot bank
+coverage while starving our RTT probe. The threshold `G` is RTT-relative
+(`max(floor, k · RTT_hi)`), so a
 fast-retransmit folds into `estBurstS` and only a severe stall ends the
 burst — far peers aren't stranded by an absolute cap. Anti-gaming does
 *not* rest on the gate's tightness — a pacer is caught by coverage, the
@@ -722,7 +727,7 @@ gains nothing.
 
 ---
 
-## Small downloads and slow start
+## Small downloads and TCP slow start
 
 For a small download the estimate is `ramp(RTT)`-dominated: `estBurstS ×
 size` is negligible, so the ranking should be RTT-led and the noisy
