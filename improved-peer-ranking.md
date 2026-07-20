@@ -10,6 +10,7 @@ Discussions of various hazards, tradeoffs and caveats, which are inherent
 in a trustless and permission-less environment of the Cardano network, are provided and which
 also inform and supplement this analysis, and leave some issues deserving future
 enhancements identified.
+
 The departure point is given a node with some connected peers and a request which
 needs fulfillment, and several peers which could be burdened with the task,
 which one(s) should we select. What is needed to answer this question is, especially
@@ -32,7 +33,9 @@ diagnostics, we need a forward *prediction* — a time-to-deliver estimate,
 **network-mux's DeltaQ/RTT instrumentation**
 (`estBurstS`, seconds/byte, from its burst-SDU serialisation estimator;
 RTT from its cookie-echo window; a branch feature today, not yet on
-main). Leveraging that instrumentation has a catch: the throughput input `estBurstS` is adversarially
+main).
+
+Leveraging that instrumentation has a catch: the throughput input `estBurstS` is adversarially
 gameable — a peer can pace its SDUs so `estBurstS` reads fast (high
 apparent bandwidth) while it dribbles our data, earning a rank it doesn't
 deserve and winning traffic it then serves slowly. (RTT is manipulable
