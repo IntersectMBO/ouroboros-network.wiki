@@ -1127,7 +1127,10 @@ each observation weighted by its coverage, so a 10 MB burst counts 100× a
 Both forms are constant-space — one scalar for the EWMA, two accumulators
 for the batch mean — and retain no sample window, unlike the finger-tree
 / t-digest the RTT *quantile* needs: a mean updates in O(1), an order
-statistic cannot without the windowed distribution.
+statistic cannot without the windowed distribution. Constant *space* is
+not constant *value*, though: the EWMA's lone scalar stays within the range
+of `raw` and cannot overflow, whereas the batch's running sums grow with
+lifetime traffic — a reason to prefer the EWMA, or to bound the sums.
 
 The two differ only in memory. The batch sum has *infinite* memory — an
 old burst counts as much per byte as a recent one, an unbiased lifetime
@@ -1152,7 +1155,12 @@ was last measured, walk a stale peer back toward cold:
   fast conditions change. (A hard "reset to cold after `X`" is the
   step-function special case; the exponential avoids the cliff where a
   peer used just under `X` ago is fully trusted and just over it fully
-  cold.)
+  cold.) Applied on every update — decay `cov` before adding the new
+  burst's coverage — this same rule keeps `cov` a *leaky* accumulator, not
+  a lifetime sum: it settles at a bounded steady state (≈ delivery-rate ×
+  `T`) rather than growing without limit, so it cannot overflow, and it
+  reflects *recent* coverage. Since `w` saturates for `cov ≫ k`, `cov` can
+  be clamped to a few `k` in any case.
 - *Decay the personalisation.* `μ_p` is itself stale for a long-unused
   peer, so fade it toward the population rate,
   `μ_p_eff = d·μ_p + (1−d)·population` with `d = exp(−Δt / T_person)`. The
