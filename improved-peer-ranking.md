@@ -472,10 +472,10 @@ a different signal catches each leak.
   independent reference (kernel `tcpi_rtt` / handshake), is attributable
   as app-layer echo-holding.
 
-(The queue-vs-*self*-RTT comparison stays circular — uniform echo delay
-inflates the front-age and the RTT sample together — but the bind means
-we never need it.) The third leak, byte-padding, escapes both of these
-and is treated next.
+(A queue-vs-*self*-RTT comparison that might otherwise flag the stall is
+circular — *Using the RTT signals* — so we rely on the bind, which catches
+the idle-gap gamer without it.) The third leak, byte-padding, escapes both
+of these and is treated next.
 
 **The one escape the bind does *not* close: byte-padding.** The peer
 sends *other* bytes fast, serving another protocol request,
