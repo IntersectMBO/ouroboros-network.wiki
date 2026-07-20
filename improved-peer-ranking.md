@@ -604,7 +604,9 @@ moves — **wait** (risking the deadline), **reset the connection**
 surface — and a slow peer can beat the even-slower one we might draw to
 replace it), or **hedge** to another peer (Improvement #5), the most
 resource-intensive, since our socket buffers and ingress must then
-service both the slow-loris and the hedge. The deprioritisation above is
+service both the slow-loris and the hedge. (The loss signal that says
+*when* to hedge — variance for minor loss, stalls for severe — is developed
+in *A portable loss signal for hedging*.) The deprioritisation above is
 the only lever needing no cancellation — but it is preventive (we stop
 *choosing* the peer), not curative (it can't rescue a fetch already in
 flight). So `estBurstS` earns its keep here in the *opposite* direction
@@ -773,43 +775,23 @@ traffic to stay warm anyway; it is the rarely-used peers — exactly the
 ones the staleness decay is already cooling — where both effects bite
 together, a peer cold in the estimate likely sitting on a cold connection.
 
-## Appendix: attributing confidence to `estBurstS`
+## A portable loss signal for hedging
 
-An `estBurstS` built from a long, sustained transfer — one where the
-burst window kept extending across many SDUs — deserves more weight than
-one scraped from a short or paced burst. To lean on the good estimates
-and discount the thin ones, `estBurstS` needs a *confidence* attached to
-it. Two candidate measures suggest themselves — the variance of the
-`estBurstS` regression, and the number of samples it was built from — and
-the useful answer is that count is the right instinct, but for a reason
-that is structural rather than statistical.
+Hedging away from a stalling peer — Improvement #5's portable, Linux-free
+fallback ([`leios-fetch-scheme.md`](leios-fetch-scheme.md)) — needs a
+*loss* signal, and two app-layer readings supply one without kernel
+telemetry: the `estBurstS` variance for minor loss, and a stall counter
+for the severe tail.
 
-**Variance and count are not rivals.** If `estBurstS` is a fitted slope
-(or a mean rate over near-constant SDU sizes), the statistically correct
-confidence is not the raw residual variance — that is `estDeltaQVVar` —
-but the *standard error* of the estimate, `SE ≈ residual_sd / √N`, which
-already folds the residual variance and the sample count into a single
-number. So the choice between "use the variance" and "count the samples"
-is a false one: `SE` is their principled combination.
-
-**But variance — and `SE` with it — is the wrong signal for telling an
-honest estimate from a paced one, and is in fact perverse.** A metronomic
-pacer emitting perfectly regular micro-bursts produces near-zero residual
-variance, hence a tiny `SE`, and would therefore score as *high*
-confidence. Variance measures precision and consistency, not honesty or
-representativeness; a precise measurement of a gamed rate is still gamed.
-Treating low variance as a positive trust signal rewards exactly the
-regular emission a pacer can manufacture. (This is the same reason
-`estDeltaQVVar` is rejected for the tolerance band above — it measures
-the wrong thing.) Variance is not useless everywhere, though: as a *loss*
-proxy — it rises under retransmission — it earns one safe-direction use in
-the fetch scheme's portable hedging fallback
-([`leios-fetch-scheme.md`](leios-fetch-scheme.md), Improvement #5), safe
-there only because that use never acts on the *low*-variance reading a
-pacer can fake — and doubly so because the pacer able to fake that reading
-is anyway unlikely to be *selected*: its short bursts starve coverage,
-shrinking its `estBurstS` to the average, so only a weak or eclipsed pack
-lets it through.
+The first is the `estBurstS` **variance**. It rises under retransmission,
+so it proxies minor loss — the one legitimate use of a signal the
+confidence appendix otherwise rejects (there it is *perverse*: a metronomic
+pacer fakes a low variance to look high-confidence). It is safe here
+precisely because hedging acts only on *high* variance, never on the low
+reading a pacer can manufacture; and doubly so because a pacer able to fake
+that low reading is unlikely to be *selected* anyway — its short bursts
+starve coverage, shrinking its `estBurstS` to the average, so only a weak
+or eclipsed pack lets it through.
 
 That loss-proxy use also argues for tracking something the burst window
 currently drops: the *stalls that expire it*. `G` sets the division of
@@ -838,7 +820,7 @@ cwnd-limited windows with ~1-RTT gaps between them: normal operation, not
 loss. Counting them would make us hedge on essentially *every* cold
 transfer, worst on the rarely-used peers the staleness decay is already
 cooling. Gate the signal on connection warmth (the same slow-start-state
-inference the small-download section uses — idle time, or `cwnd` where
+inference the section above uses — idle time, or `cwnd` where
 `tcp_info` is available); the tell is that slow-start gaps coincide with
 *rising* throughput as `cwnd` grows, the opposite of a loss stall's
 collapse.
@@ -875,17 +857,46 @@ faking a common-mode window takes near-total control (eclipse) — and even
 then blunts only the stall signal, not the after-the-fact
 `actual ≫ predicted`.
 
+## Appendix: attributing confidence to `estBurstS`
+
+An `estBurstS` built from a long, sustained transfer — one where the
+burst window kept extending across many SDUs — deserves more weight than
+one scraped from a short or paced burst. To lean on the good estimates
+and discount the thin ones, `estBurstS` needs a *confidence* attached to
+it. Of two candidate measures — the variance of the `estBurstS`
+regression, and the number of samples it was built from — the count is the
+better basis, for a reason that is structural rather than statistical.
+
+**Variance and count are not rivals.** If `estBurstS` is a fitted slope
+(or a mean rate over near-constant SDU sizes), the statistically correct
+confidence is not the raw residual variance — that is `estDeltaQVVar` —
+but the *standard error* of the estimate, `SE ≈ residual_sd / √N`, which
+already folds the residual variance and the sample count into a single
+number. So the choice between "use the variance" and "count the samples"
+is a false one: `SE` is their principled combination.
+
+**But variance — and `SE` with it — is the wrong signal for telling an
+honest estimate from a paced one, and is in fact perverse.** A metronomic
+pacer emitting perfectly regular micro-bursts produces near-zero residual
+variance, hence a tiny `SE`, and would therefore score as *high*
+confidence. Variance measures precision and consistency, not honesty or
+representativeness; a precise measurement of a gamed rate is still gamed.
+Treating low variance as a positive trust signal rewards exactly the
+regular emission a pacer can manufacture. (This is the same reason
+`estDeltaQVVar` is rejected for the tolerance band above — it measures
+the wrong thing.) Variance is not useless everywhere, though — it has one legitimate,
+safe-direction use, as a loss proxy for *hedging* (*A portable loss signal
+for hedging*).
+
 **Byte-coverage is the trustworthy quality signal, for a structural
-reason.** Counting is the right instinct, with two refinements. First,
-weight by *bytes*, not raw SDU count: a flood of tiny SDUs runs an SDU
-counter up cheaply, whereas accumulated payload (`Σsize`, ideally as a
-fraction of the transfer) cannot be inflated without actually delivering
-bytes. Second — and this is the crux — coverage is trustworthy not
-because a large `N` is statistically comforting but because it is
-*downstream of the extension gate*. Under the gate, coverage can only
-accumulate by serving promptly for the whole burst, and serving promptly
-throughout is precisely what forces `estBurstS` to the true sustained
-rate (the bind). A pacer that stalls forfeits the extension, so its burst
+reason.** The confidence weight is the payload delivered under the gate —
+`Σsize`, ideally as a fraction of the transfer — rather than a raw SDU
+count: a flood of tiny SDUs runs a counter up cheaply, whereas accumulated
+bytes cannot be inflated without actually delivering them. Its
+trustworthiness is structural, not statistical: coverage is **downstream
+of the extension gate**. Under the gate, coverage can only accumulate by
+serving promptly for the whole burst, and serving promptly throughout is
+precisely what forces `estBurstS` to the true sustained rate (the bind). A pacer that stalls forfeits the extension, so its burst
 stays short and its coverage low. High byte-coverage therefore certifies
 a gate-vetted, sustained, prompt-served transfer — and hence an honest
 `estBurstS`, whether that honest rate is fast or slow. The coverage is
