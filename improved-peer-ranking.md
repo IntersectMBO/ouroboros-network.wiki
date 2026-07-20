@@ -295,18 +295,6 @@ catch: the short burst carries low coverage and shrinks to the prior
 (appendix), and that shrinkage — at any threshold — is what costs the
 pacer its rank.
 
-The cookie queue plays a different role. The network-mux cookie mechanism
-piggybacks cookies on our outbound SDUs, and the still-unechoed ones
-sit in a queue (the cookie PSQ) whose matched echoes yield the RTT — its primary job;
-it doubles as a second, echo-side liveness gate (*Using the RTT signals*).
-Both uses need cookies in flight — bidirectional / keep-alive traffic, or a cookie
-injected into a long download (*Download liveness needs no cookies*). In a
-plain fetch our outbound is sparse, so the queue drains after that first
-echo: there the SDU spacing carries the gate and the coverage penalty
-catches a silent pacer. Where cookies do keep flowing, holding echoes back
-only inflates the peer's RTT samples, and so its `ramp(RTT)` term — a real
-ranking penalty, not a diagnostic (*Using the RTT signals*).
-
 The spacing threshold has one honest hazard — a loss/RTO briefly stalls
 the in-order stream and could trip it — but this is a *measurement*
 hazard, not a hole in anti-gaming (which rests on coverage, the bind and
@@ -320,17 +308,38 @@ delivery is *consistently* worse than its advertised rate.
 
 ## Using the RTT signals — and a circularity to avoid
 
-The queue's *trend* — whether echoes are still arriving — is a liveness
-reading wherever cookies are in flight, and it earns a concrete second
-gate, the exact echo-channel twin of the SDU-spacing one: alongside "time
-since the last data SDU," track **the time since the last matched echo,
-and end the burst once it exceeds `G`**. This binds coverage to RTT
-*freshness* — to keep the burst, and the trust its coverage buys, the peer
-must echo *something* within `G`, and every matched echo is a fresh RTT
-sample, so RTT is refreshed at a cadence below `G`. It cannot bank coverage
-while starving us of RTT updates (only where cookies keep flowing, of
-course — a plain fetch's queue is empty and the SDU spacing stands alone,
-above).
+There is a way to game the burst from the *echo* side. Coverage — the
+trust an `estBurstS` earns (the appendix) — accrues for as long as the
+burst window stays open, but nothing so far ties that to our *RTT* staying
+fresh. A peer that keeps SDUs arriving, holding the window open across what
+may be several distinct exchanges, while never echoing the cookies we send,
+banks coverage over a rotting RTT probe: a trustworthy-looking rate resting
+on a round-trip we last measured long ago, or never.
+
+The fix binds the two together — **coverage must be paid for in RTT
+freshness.** To keep the burst, and the trust its coverage buys, the peer
+must echo *something* within `G`; every matched echo is a fresh RTT sample,
+so a burst that goes on accruing is one whose RTT we go on re-measuring,
+and a peer cannot bank coverage while starving us of RTT updates.
+
+The gate that enforces this is the echo-side twin of the SDU-spacing one:
+**while a cookie is outstanding, end the burst if none is matched within
+`G`.** The clock is the time since the last matched echo, reset by each
+echo and restarted when a fresh wait begins (a cookie entering an empty
+queue), so it never carries a stale gap into a new wait. It needs no queue
+traversal — only whether a cookie is outstanding, plus those two timestamps
+the cookie machinery produces anyway; the queue's one structural job stays
+RTT-matching, and the gate rides on it for free. Cumulative eviction keeps
+it honest: a match drops every older cookie with it, so a peer echoing a
+*fresher* cookie still resets the clock and leaves nothing stale behind —
+we never ask which cookie is oldest.
+
+The "while a cookie is outstanding" clause is what leaves a plain one-way
+fetch alone: its single request cookie is matched on the first response
+SDU, the queue empties, and with nothing outstanding the gate is dormant —
+the SDU-spacing gate carries the stream. The echo gate bites only where
+cookies keep flowing (another protocol exchange, or mux-injected cookies),
+which is exactly where the starvation it guards against lives.
 
 Two things keep this sound. First, it is a wall-clock *receive-side* gap,
 not a comparison of the oldest cookie's *age* against the self-measured
