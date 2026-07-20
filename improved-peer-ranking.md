@@ -9,7 +9,8 @@ analytical devices are leveraged in the pursuit of that goal.
 Discussions of various hazards, tradeoffs and caveats, which are inherent
 in a trustless and permission-less environment of the Cardano network, are provided and which
 also inform and supplement this analysis, and leave some issues deserving future
-enhancements identified.
+enhancements identified. A novel addition admitted by the proposed scheme relates
+to hedging requests, and is outlined in the section *When to hedge*.
 
 The departure point is given a node with some connected peers and a request which
 needs fulfillment, and several peers which could be burdened with the task,
@@ -941,9 +942,8 @@ better basis, for a reason that is structural rather than statistical.
 (or a mean rate over near-constant SDU sizes), the statistically correct
 confidence is not the raw residual variance — that is `estDeltaQVVar` —
 but the *standard error* of the estimate, `SE ≈ residual_sd / √N`, which
-already folds the residual variance and the sample count into a single
-number. So the choice between "use the variance" and "count the samples"
-is a false one: `SE` is their principled combination.
+folds the residual variance and the sample count into a single number —
+their principled combination.
 
 **But variance — and `SE` with it — is the wrong signal for telling an
 honest estimate from a paced one, and is in fact perverse.** A metronomic
