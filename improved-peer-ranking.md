@@ -545,7 +545,11 @@ here: as per-SDU micro-jitter it is the wrong granularity — blind to the
 correlated per-fetch terms (ramp-round count, loss-recovery, serve_time),
 it under-estimates the real spread, so the band would come out far too
 tight — and the wrong shape, since the residual is heavy-tailed and a
-σ-band mis-fits it.
+σ-band mis-fits it. This band is only the *threshold*, though: the check's
+second gate is a per-peer hold-back (below) — the `estBurstS` standard
+error `SE`, variance-derived but distinct from the rejected
+`estDeltaQVVar`, vetoing a conviction that falls within the prediction's
+own error bar.
 
 Stratify that baseline by regime, because the residual's spread is not
 one distribution. It scales with **message size** (more bytes ⇒ more
@@ -959,9 +963,9 @@ safe-direction use, as a loss proxy for *hedging* (*When to hedge*).
 
 **Byte-coverage is the trustworthy quality signal, for a structural
 reason.** The confidence weight is the payload delivered under the gate —
-`Σsize`, ideally as a fraction of the transfer — rather than a raw SDU
-count: a flood of tiny SDUs runs a counter up cheaply, whereas accumulated
-bytes cannot be inflated without actually delivering them. Its
+`Σsize`, plain accumulated bytes — rather than a raw SDU count: a flood of
+tiny SDUs runs a counter up cheaply, whereas accumulated bytes cannot be
+inflated without actually delivering them. Its
 trustworthiness is structural, not statistical: coverage is **downstream
 of the extension gate**. Under the gate, coverage can only accumulate by
 serving promptly for the whole burst, and serving promptly throughout is
@@ -990,10 +994,20 @@ estimate shouldn't convict — not to set the detection threshold.
 letting it move a peer's rank in proportion to the coverage behind it, and
 no more. For a candidate peer `p` and a datum of (robust-aggregate) size
 `S`: shrink the peer's *raw* `estBurstS` toward a prior `μ_p`,
-`estBurstS_p^ = w·estBurstS_raw + (1−w)·μ_p` with `w = cov / (cov + k)` (`k` a
+
+```
+estBurstS_p^ = w·estBurstS_raw + (1−w)·μ_p
+with `w = cov / (cov + k)` (`k` a
+```
+
 coverage scale — see *Setting the coverage scale `k`* below); form the
 estimate
-`ramp(RTT_p) + estBurstS_p^ · S`; rank ascending and take the lowest. Coverage enters only through `w` — `SE` stays the audit band, not
+
+```
+ramp(RTT_p) + estBurstS_p^ · S
+```
+
+rank ascending and take the lowest. Coverage enters only through `w` — `SE` stays the audit band, not
 a ranking term. Pin `μ_p` as a *separate, slower* track — a long-horizon,
 coverage-gated running estimate of the peer's rate (a population rate with
 no history), not the previous decision's shrunk output fed back (see
