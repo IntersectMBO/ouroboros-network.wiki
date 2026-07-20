@@ -604,9 +604,9 @@ moves — **wait** (risking the deadline), **reset the connection**
 surface — and a slow peer can beat the even-slower one we might draw to
 replace it), or **hedge** to another peer (Improvement #5), the most
 resource-intensive, since our socket buffers and ingress must then
-service both the slow-loris and the hedge. (The loss signal that says
-*when* to hedge — variance for minor loss, stalls for severe — is developed
-in *A portable loss signal for hedging*.) The deprioritisation above is
+service both the slow-loris and the hedge. (*When to hedge* develops the
+triggers for it — a loss signal, and a progress comparison against the
+remaining work.) The deprioritisation above is
 the only lever needing no cancellation — but it is preventive (we stop
 *choosing* the peer), not curative (it can't rescue a fetch already in
 flight). So `estBurstS` earns its keep here in the *opposite* direction
@@ -775,13 +775,21 @@ traffic to stay warm anyway; it is the rarely-used peers — exactly the
 ones the staleness decay is already cooling — where both effects bite
 together, a peer cold in the estimate likely sitting on a cold connection.
 
-## A portable loss signal for hedging
+## When to hedge
 
-Hedging away from a stalling peer — Improvement #5's portable, Linux-free
-fallback ([`leios-fetch-scheme.md`](leios-fetch-scheme.md)) — needs a
-*loss* signal, and two app-layer readings supply one without kernel
-telemetry: the `estBurstS` variance for minor loss, and a stall counter
-for the severe tail.
+Two complementary triggers — both portable — say *when* to hedge or switch
+away from a peer mid-fetch: a **loss signal** that the current peer is
+failing, and a **progress comparison** that a candidate would finish the
+remaining work sooner. They interact — a severe stall is an alarm in its
+own right and also feeds the comparison, flipping the stalled peer onto
+cold footing (below). Hedging itself is Improvement #5's portable,
+Linux-free fallback ([`leios-fetch-scheme.md`](leios-fetch-scheme.md)).
+
+### The loss signal
+
+The loss signal warns that the current peer is degrading, from two
+app-layer readings that need no kernel telemetry: the `estBurstS` variance
+for minor loss, and a stall counter for the severe tail.
 
 The first is the `estBurstS` **variance**. It rises under retransmission,
 so it proxies minor loss — the one legitimate use of a signal the
@@ -857,6 +865,68 @@ faking a common-mode window takes near-total control (eclipse) — and even
 then blunts only the stall signal, not the after-the-fact
 `actual ≫ predicted`.
 
+### The progress comparison
+
+Even with no stall, a peer can simply be *slower than the alternatives*
+for what remains. The decision is then a direct comparison of projected
+finish times for the *remaining* bytes, driven by observed progress (the
+principle from *Handling advertised-size manipulation*, never a newcomer's
+claim). Mid-fetch on peer A, with `downloaded` of an advertised `size`, the
+work left is `size_left = size − downloaded`.
+
+- **A is warm**, so it pays no ramp — only serialisation of what is left,
+  at the *live* rate we are measuring on this very fetch (better than its
+  historical `estBurstS`): `t_A ≈ estBurstS_A_live × size_left`.
+- **A candidate B is cold** — a fresh request starts from a cold `cwnd` —
+  so `t_B ≈ ramp(RTT_B) + estBurstS_B × size_left`, the `ramp` carrying the
+  slow-start rounds for `size_left` (*Small downloads and TCP slow start*).
+  We assume cold because B's `cwnd` is not portably observable (Linux-only,
+  and unreliable), and the assumption is conservative — it inflates `t_B`,
+  biasing *against* a switch.
+
+Switch the remaining chunks to B only when `t_B` beats `t_A` by a margin
+that covers the switch's own cost. The size-left dependence falls straight
+out and unifies with the small-download logic: when `size_left` is small,
+`t_B ≈ ramp(RTT_B)` — cold-start/RTT-dominated — so B rarely beats a warm A
+on the tail and we hold; when `size_left` is still significant, the full
+estimate decides.
+
+The two triggers meet here — but a severe stall does *not* zero A forever.
+It collapses A's `cwnd`, so A must re-pay the ramp: its side of the
+comparison flips from the warm `estBurstS_A_live × size_left` to the full
+cold estimate `ramp(RTT_A) + estBurstS_A × size_left`, with `estBurstS_A`
+now taken from A's *prior* — the shrunk value into which recent degradation
+has folded (a slow-loris reads slow there), not the pre-stall live rate
+that may flatter a peer which has since failed. The comparison then runs as
+usual: a cold, degraded A usually loses to B, though not automatically. So
+the loss signal is the fast alarm that flips A onto cold footing; the
+comparison settles whether to abandon it.
+
+One mechanical dependency: resuming *only* `size_left` needs a **chunk
+boundary** to resume from — chunked LeiosFetch has one, whereas an atomic
+datum degrades to comparing B's whole-datum estimate (or a true parallel
+hedge, B re-fetching everything).
+
+### Counter-offers
+
+Often B is not a peer we picked but one that *offers* the same datum
+mid-fetch at a different — usually smaller — size (*Handling
+advertised-size manipulation*). Its size then feeds `t_B`, so it must be
+trusted with care. Where a **signed header** carries the size (EBs, Praos
+blocks), trust it outright — having verified the header we have verified
+everything it commits to, whoever pushed it — and B's identity does not
+enter. Only unattested aggregates (closures) leave the size as B's word;
+there, drive the switch on A's *observed progress*, never B's claim alone
+(which would reward the size-lie in dynamic form), and **weight B's offer
+by its rank**: a long-credible peer earns a bounded bonus — a smaller
+switch margin, or more benefit of the doubt on its claimed size — while an
+unproven one must clear the bar on progress alone. The bonus stays bounded
+because leaning on a high rank is exactly what reputation-farming (behave,
+then defect) sets out to exploit; and the exposure is small regardless —
+the worst case is one recoverable mis-selection, caught by
+actual-vs-predicted and remedied by a further hedge or reset, never a
+failed fetch.
+
 ## Appendix: attributing confidence to `estBurstS`
 
 An `estBurstS` built from a long, sustained transfer — one where the
@@ -885,8 +955,7 @@ Treating low variance as a positive trust signal rewards exactly the
 regular emission a pacer can manufacture. (This is the same reason
 `estDeltaQVVar` is rejected for the tolerance band above — it measures
 the wrong thing.) Variance is not useless everywhere, though — it has one legitimate,
-safe-direction use, as a loss proxy for *hedging* (*A portable loss signal
-for hedging*).
+safe-direction use, as a loss proxy for *hedging* (*When to hedge*).
 
 **Byte-coverage is the trustworthy quality signal, for a structural
 reason.** The confidence weight is the payload delivered under the gate —
