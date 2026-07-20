@@ -1000,7 +1000,7 @@ estBurstS_p^ = w·estBurstS_raw + (1−w)·μ_p
 with w = cov / (cov + k)
 ```
 
-`k` a coverage scale — see *Setting the coverage scale `k`* below); form the
+`k` a coverage scale — see *Setting the coverage scale `k`*; form the
 estimate
 
 ```
