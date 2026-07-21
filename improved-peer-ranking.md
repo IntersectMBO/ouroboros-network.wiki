@@ -656,6 +656,80 @@ prefers measured time-to-deliver. Correspondingly, the tolerance band is
 the empirical residual, not the per-SDU `estDeltaQVVar` (the threshold
 discussion above).
 
+## Relative signals, absolute anchors
+
+Several mechanisms here and in the companion documents share a shape: a
+judgement made *relative* to a population — an `estBurstS` shrunk toward
+`μ_p`, a residual measured against the honest-peer baseline, a mesh dip
+scored against each peer's own norm. Relativity is not the hazard; it is
+often a strength, since a bias common to a signal and its reference cancels
+(the *inaccuracy cancels* argument above: a suspect is flagged only by
+deviating from a baseline built with the same `estBurstS`). The hazard is a
+**reference frame with nothing outside it** — a loop that audits the
+population only by the population, so a slow shared drift, or an attack that
+moves the whole frame, is never seen. Three parts keep these mechanisms
+clear of that trap:
+
+- **Relative signals carry attention and confidence, never conviction** —
+  the population decides *where to look* and *how much a reading is worth*
+  (shrinkage, precision-weighting), not guilt.
+- **An absolute, non-adaptable measurement pins the frame.** Conviction
+  rests on a quantity not derived from the population and unable to drift
+  with it: `T_wait` against the real deadline, an absolute event (a missed
+  deadline, an RTO-scale stall), or a fixed external envelope. It is the
+  same reason a threshold must never be fed by the signal it gates (*Using
+  the RTT signals*: `G` co-moving with front-age would let a uniform-delay
+  attack inflate both and never trip) — the anchor is chosen precisely
+  because it *cannot* co-move.
+- **Act only safe-directionally, so the loop is negative feedback.** Every
+  belief-driven action adds caution — deprioritise, hedge, back off, churn,
+  down-weight — and each *counteracts* the condition it reacts to, so a
+  false alarm erases its own evidence instead of compounding it: a mistaken
+  "stressed" reading backs production off, load lightens, delivery recovers,
+  and fewer peers read as degraded, so the belief subsides; a mistaken
+  "concentrated" reading churns in fresh peers and dilutes the correlation
+  that raised it. A *positive*-feedback loop would let the action feed its
+  own evidence and run away; this one regulates toward a fixed external
+  target instead — the CIP-0164 envelope, or the honest-majority pack size
+  the diversity belief needs. That fixed target is the *absolute setpoint*:
+  the loop hunts it the way TCP's AIMD hunts a link's true capacity — back
+  off on the signal, ease back up once it clears — settling around reality
+  rather than a figure of its own making.
+
+Ranking is the first instance: the estimate is a population-relative
+prediction audited by absolute `T_wait` (*audited, not trusted*), and the
+echo gate is anchored by a gap measured independently of `G`. The same
+invariant governs the two derived beliefs that pool this machinery — the
+**mesh-stress** filter, whose relative dip-count is backed by the *fixed*
+CIP-0164 envelope that cannot adapt away
+([`leios-testnet.md`](leios-testnet.md#detecting-mesh-wide-stress)), and the
+**effective-diversity** belief, whose correlation is taken only after the
+common mode is removed and over absolute degradation events
+([`leios-fetch-scheme.md`](leios-fetch-scheme.md#improvement-8-diversity-aware-big-ledger-churn)).
+Both are relative for speed and absolute for the frame, and neither acts
+except to add caution.
+
+**What this does not buy.** The guarantee is only as strong as the anchors
+staying trustworthy and outside adversary reach. That holds today — `T_wait`
+is our own measurement, the envelope a spec constant, a missed deadline
+absolute — but it is the load-bearing assumption; an anchor that became
+gameable would void the rest. Three costs come with it. A fixed anchor and its relative
+counterpart fail in *opposite* directions, and the anchor pays for not
+adapting: a relative channel drifts with a legitimate slide until it falls
+silent (the boiling frog), so the fixed one is set *not* to — which means a
+healthy-but-slower network, legitimately past the design envelope yet
+otherwise fine, trips it instead (crying wolf). Safe-directional, but a real
+tuning cost, and the reason mesh-stress runs both channels rather than
+either alone. A relative estimate over a small pool (the five-peer
+correlation) is noisy and will sometimes see a cluster or dip that isn't
+there; persistence and shrinkage damp it and safe-directionality caps the
+fallout at throughput rather than safety, but the false alarms are real. And
+the discipline holds *by construction*, not by anything that enforces it —
+the first time a purely relative belief drives a consequential action with
+positive feedback and no absolute cross-check, this protection is gone, so
+extending the machinery means re-checking all three parts rather than
+assuming they carry over.
+
 ## Smaller points
 
 - **Your own GC is a confound for the gate.** A GC pause makes us
