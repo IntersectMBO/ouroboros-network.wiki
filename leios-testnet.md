@@ -35,11 +35,22 @@ Leveraging DeltaQ tracing mechanism (including the proposed
   [`leios-overlap.md`'s Frame 1 subsection on TCPInfo](leios-overlap.md#what-testnet-only-tcpinfo-actually-drives)
   for the design-phase framing). Additional motivation: `tcpi_rtt`
   cross-checked against the branch's `PeerRTT.quantile` (application
-  layer) is one of the multi-signal-fusion cross-checks in
-  [`leios-fetch-scheme.md`](leios-fetch-scheme.md#multi-signal-fusion-for-adversarial-robustness)
+  layer) is one of the RTT-attribution cross-checks in
+  [`improved-peer-ranking.md`](improved-peer-ranking.md)
   — a peer whose application-layer RTT is much larger than the
   kernel's TCP-layer RTT is a signature of application-level
-  adversarial delay.
+  adversarial delay. For a BBR-vs-CUBIC completion-time experiment,
+  extend the same (already-wired) `TraceTCPInfo` with
+  `tcpi_delivery_rate` — on a BBR socket this *is* the kernel's
+  bottleneck-bandwidth estimate, i.e. a direct measurement of the
+  `estBurstS` ceiling — and record the per-connection controller
+  (`getsockopt(TCP_CONGESTION)`) as a trace dimension. The existing
+  `tcpi_retrans`/`tcpi_lost` already supply the loss covariate; the CC
+  tag is what makes an outcome attributable — without it, "BBR didn't
+  help" is indistinguishable from "there was no loss for it to help
+  with". The outcome instrument itself (the per-EB completion-time CDF)
+  needs no change: run a BBR node subset against a CUBIC subset on
+  matched paths and compare.
 
 The mux/DeltaQ traces above are the transport layer. The campaign's
 *headline* measurements also need two application-layer logs (from
@@ -70,7 +81,7 @@ is used to analyze Leios itself.
 ## Validation vs. parameter-driving — different use cases
 
 **Validation** needs *known ground-truth inputs* and
-*measured outputs*. For eg. to verity the Mathis relation in
+*measured outputs*. For eg. to validate the Mathis relation in
 the deltaq report, measure `estBurstS` and `p`, which requires
 either the `TraceTCPInfo` kernel telemetry already emitted
 by the mux (Linux + `tracetcpinfo` cabal flag; see the
@@ -95,9 +106,9 @@ grouped by the same three tiers used in
 
 | Leios parameter | Data you'd use | Tier |
 |---|---|---|
-| `S_EB_tx` maximum | Largest closure size such that the 7 s voter deadline is met at p95 with observed `estBurstS` | Protocol parameter |
-| `L_vote` (currently 4 s, tunable component of the 7 s voter deadline) | p95/p99 of *voter validate CDF* — 3·L_hdr + L_vote + observed `estBurstS`·closure_size + µ_eff·N_txs | Protocol parameter |
-| `L_diff` (certRB diffusion budget, currently 7 s) | p95/p99 of blended-multi-hop `estBurstS` × 8 kB (certRB body) | Protocol parameter |
+| `S_EB_tx` maximum | Largest closure whose *measured* completion-time p95 meets the 7 s voter deadline — sweep size directly; `estBurstS`×size only to interpolate between sampled sizes | Protocol parameter |
+| `L_vote` (currently 4 s, tunable component of the 7 s voter deadline) | p95/p99 of *voter validate CDF* — 3·L_hdr + L_vote + *measured* closure-fetch completion (not `estBurstS`·closure_size, which misses the RTO tail that sets the percentile) + µ_eff·N_txs | Protocol parameter |
+| `L_diff` (certRB diffusion budget, currently 7 s) | p95/p99 of *measured* blended-multi-hop certRB (8 kB) diffusion completion time (not `estBurstS`×8 kB) | Protocol parameter |
 | Round length (`3·L_hdr + L_vote + L_diff`, currently 14 s) | Sum of the two above, plus header diffusion time | Protocol parameter |
 | `p` (loss-rate assumption in `report.md` §4.2, currently 10⁻⁴) | `TraceTCPInfo` `tcpi_retrans` / `tcpi_lost` distribution across connections | Rationale-doc assumption |
 | Mathis-vs-CUBIC choice (`report.md:1046-1173`) | `TraceTCPInfo` `tcpi_snd_cwnd` trace picks the actual growth law | Rationale-doc assumption |
@@ -166,20 +177,42 @@ For the Leios use case specifically:
    the injection scenarios in item 7 below.
 
 7. **Adversarial injection**: designated adversarial nodes on the
-   sub-mesh with controlled attack profiles. Cheap to add (mostly
-   `tc netem` on the designated nodes) and tests defensive
-   mechanisms that would otherwise be untested until real-world
-   adversaries appear:
+   sub-mesh with controlled attack profiles — `tc netem` for the
+   transport-level ones, a little adversarial serving logic for the
+   behavioural ones. Tests defensive mechanisms that would otherwise be
+   untested until real-world adversaries appear — several of them the
+   delivery-gaming and ranking-system attacks catalogued in
+   [`improved-peer-ranking.md`](improved-peer-ranking.md):
 
    - *Slow-loris*: adversarial node accepts fetch requests then
-     delays response indefinitely. Tests Improvement #3
-     (`estBurstS`-based detection) and its pacing-attack variant
-     (delivering just above the detection threshold).
+     delays response indefinitely — no attempt to hide, so it *looks*
+     slow. Tests Improvement #3's throughput-collapse detection
+     (`estBurstS` *rising*) and the ranking (it scores low).
    - *RTT inflation*: adversarial node adds artificial delay to all
-     responses. Tests the multi-signal fusion cross-checks
+     responses. Tests the RTT-attribution cross-checks
      (`PeerRTT.quantile` vs `tcpi_rtt` divergence, geographic
-     minimum RTT). Both are named in
-     [`leios-fetch-scheme.md`'s fusion section](leios-fetch-scheme.md#multi-signal-fusion-for-adversarial-robustness).
+     minimum RTT), both covered in
+     [`improved-peer-ranking.md`](improved-peer-ranking.md).
+   - *Pacing (idle-gap)*: times its SDUs so `estBurstS` reads *fast* — a
+     high-bandwidth look — while the closure actually arrives slowly, the
+     mirror image of slow-loris. Tests the promptness-gated burst window,
+     coverage shrinkage (short bursts starve coverage, pulling `estBurstS`
+     back to the average), and the actual-vs-predicted backstop.
+   - *Byte-padding*: serves other traffic (or other mini-protocols) fast
+     while dribbling the closure *we* asked for, so its aggregate
+     `estBurstS` stays flattering. Tests per-fetch completion timing
+     (`T_wait`) and the actual-vs-predicted check on persistence — the
+     signals that isolate our specific fetch from the peer's aggregate.
+   - *Reputation farming → surgical withholding* (multi-round): behaves
+     well over low-stakes rounds to earn a top rank cheaply, then withholds
+     the one deadline-critical fetch. Tests the score-based churn (worst
+     slice per hour + random resample) and whether a single well-timed
+     defection escapes it — the peer-side analog of the producer-side
+     *Targeted release (T22)* below.
+   - *Baseline poisoning* (multi-round): inflates its own residuals to
+     widen the tolerance band and hide under it. Tests that the
+     actual-vs-predicted band is drawn from the honest-peer *population*,
+     not the suspect's own samples.
    - *Chunk-hedge slow-loris*: adversary is one of many NBL peers
      each getting a chunk; it slow-lorises its assigned chunk.
      Directly tests the memo's key adversarial concern about
@@ -246,7 +279,7 @@ document covers three topics that don't fit inside that frame:
   RTT/DeltaQ machinery on public relays (with hundreds of inbound
   peers) has real cost. What that cost is, what mitigations exist, and
   how they interact with the two Leios frames.
-- **Adaptive Leios via the `PeerRTT` reader view** — the branch enables
+- **Adaptive Leios via runtime measurement** — the branch enables
   Leios mini-protocols to observe their own network conditions at
   runtime and adapt behaviour, rather than baking assumed conditions
   into CIP-0164 forever. This is the reader-view expansion below.
@@ -511,15 +544,19 @@ heavy-round windows that matter most*.
   version-negotiation story for the cookie fields is not yet written
   down.
 
-**The sharp consequence for Frame 2.** A voter comparing its observed
-`PeerRTT.quantile 0.95` against CIP-0164's *assumed* p95 (a path
-OWD/RTT figure) is comparing unlike quantities: the observed value
-embeds its own bufferbloat, peer scheduling, and GC — inflated exactly
-in the stressed windows where the adaptive decision fires. Any Frame-2
-threshold must be calibrated against the *observed* distribution under
-load, not the path assumption, and cross-checked (`PeerRTT` vs
-`tcpi_rtt`, geographic-minimum RTT — the fusion cross-checks in
-[`leios-fetch-scheme.md`](leios-fetch-scheme.md#multi-signal-fusion-for-adversarial-robustness)).
+**The sharp consequence for Frame 2.** This is why the adaptive decisions
+key on the estimate and on observed fetch progress, not on a raw
+`PeerRTT.quantile` compared to an assumed p95 — which would compare unlike
+quantities: the observed value embeds the node's own bufferbloat, peer
+scheduling, and GC, inflated exactly in the stressed windows where the
+decision fires. Observed progress sidesteps most of these artifacts — the
+inbound payload arrives at its real rate whatever the node's *outbound*
+send-buffer is doing, and a synchronised GC pause is caught by the
+cross-peer common-mode reject. Whatever thresholds remain must be
+calibrated against the *observed* distribution under load, not the path
+assumption; the RTT cross-checks (`PeerRTT` vs `tcpi_rtt`,
+geographic-minimum RTT) stay for attribution, per the companion
+[`improved-peer-ranking.md`](improved-peer-ranking.md).
 
 A cheap first-line lever is *quantile selection*. The no-echo and
 GC-pause confounds are sparse and pile up at the *extreme* top of the
@@ -538,7 +575,7 @@ On the testnet, quantify the bias directly: compare a node's
 self-measured `PeerRTT` against external `ping` / kernel `tcpi_rtt`
 during its own bulk-egress windows versus idle.
 
-# Adaptive Leios via the `PeerRTT` reader view
+# Adaptive Leios via runtime measurement
 
 ## What the reader view actually enables
 
@@ -550,59 +587,75 @@ congestion model, loss rate), solve for parameters (`L_vote`, `L_diff`,
 `S_EB_tx`) such that `P_cert ≥ threshold`, freeze those parameters into the
 protocol. Once frozen, every node applies them identically, blind to whether
 the actual mesh conditions at that moment resemble the assumed ones. A voter
-with degraded upstream RTT still votes on the same deadline as a voter on a
-healthy link; a block producer still packs closures to the same `S_EB_tx`
+that cannot fetch its closure in time still votes on the same deadline as
+one that can; a block producer still packs closures to the same `S_EB_tx`
 regardless of what its actual peers can absorb.
 
-The `PeerRTT` reader view breaks this because a live Leios voter (or block
-producer, or non-voter fetcher) can read, at runtime, what the actual RTT
-quantile *is right now* to each of its peers. That's a category shift from
-*offline-analytical* to *online closed-loop*. The mini-protocol suddenly has
-a signal that lets it be a proper control system rather than an open-loop
-feed-forward one.
+The reader view breaks this: a live Leios voter (or block producer, or
+non-voter fetcher) can read, at runtime, not merely the RTT to each peer
+but the full **time-to-deliver estimate** `ramp(RTT) + estBurstS × size`
+for a transfer over that link (the companion
+[`improved-peer-ranking.md`](improved-peer-ranking.md)), refined mid-fetch
+by the *observed progress* of the transfer in flight. That is the category
+shift from *offline-analytical* to *online closed-loop*. We key these
+decisions on the estimate, not raw RTT; the companion explains why.
 
 ### Concrete adaptive behaviours it enables
 
 Ordered roughly by conservatism:
 
 1. **Self-diagnosis / operator alerting.** The mildest use. Compare the
-   running node's observed `PeerRTT.quantile 0.95` against the values
-   CIP-0164 assumed. If measured p95 exceeds assumed p95 by some margin, log
-   a warning. Doesn't change protocol behavior; just gives operators a
-   signal that their node is operating outside the CIP-0164 design envelope.
+   node's measured time-to-deliver for a typical closure — its estimate to
+   representative peers, or the observed completion of recent fetches —
+   against the budget CIP-0164 assumed. If it exceeds the envelope by some
+   margin, log a warning. Doesn't change protocol behaviour; just tells
+   operators their node is operating outside the CIP-0164 design envelope.
 
 2. **Adaptive peer preference.** BlockFetch already selects peers by
    `PeerGSV`, but its update path is via KeepAlive's ~10 s cadence — coarse.
    The window-based signal from this branch is per-connection, updated on
    every response, and covers all miniprotocols. Peer-selection could react
-   to degradation seconds faster, and could demote peers whose measured RTT
-   has drifted from the initial handshake expectation.
+   seconds faster — ranking on the estimate, and on measured `T_wait` where
+   fetches have completed, which is what the companion builds to be
+   adversarially robust, rather than on raw RTT drift.
 
 3. **Adaptive `S_EB_tx` sizing at production time.** A block producer
-   preparing an EB knows, from its peer RTT window, roughly how much
-   bandwidth it has budgeted for closure diffusion. If p95 RTT to typical
-   peers has doubled since CIP-0164 assumed values, the producer could cap
-   the closure size below `S_EB_tx_max` — voluntarily accepting a smaller
-   EB to keep certification probability up. Global CIP-0164 sets a
-   *ceiling*; the node sets the actual size per-round from observations.
-   This is also the mesh's stabilizing feedback against sustained-overload
-   livelock — see the [Cascade to livelock](#cascade-to-livelock-bounding-sustained-overload-failure)
+   preparing an EB can *invert the estimate*: from its measured link
+   conditions to typical peers, pick the largest closure size `S` whose
+   predicted diffusion time `ramp(RTT) + estBurstS × S` still fits the
+   certification budget, and cap below `S_EB_tx_max` accordingly —
+   voluntarily accepting a smaller EB to keep certification probability up.
+   Global CIP-0164 sets a *ceiling*; the node sets the actual size per-round
+   from its measured delivery capacity. This is also the mesh's stabilizing
+   feedback against sustained-overload livelock — see the [Cascade to livelock](#cascade-to-livelock-bounding-sustained-overload-failure)
    section below.
 
 4. **Adaptive Freshest-First Delivery (FFD).** FFD is the "when I'm behind
    on diffusion, prioritise the newest EB and drop the older" mechanism the
-   report defers modelling (§7 limitation 7). The trigger for FFD is
-   fundamentally "am I going to make my deadline?" — which requires knowing
-   (a) time remaining, (b) work remaining, (c) achievable throughput. Item
-   (c) is exactly `PeerRTT` + `estBurstS`. Static FFD thresholds are
-   guesses; adaptive FFD becomes possible with a reader view.
+   report defers modelling (§7 limitation 7). Its trigger is fundamentally
+   "am I going to make my deadline?" — time remaining against the estimate
+   for the work remaining. Before a fetch that is `ramp(RTT) + estBurstS ×
+   work_remaining`; once one is in flight it is the live projection from
+   *observed progress* — this round's measured rate on the bytes still
+   outstanding — which also captures the RTO tail that `estBurstS × size`
+   misses (the reason the parameter table prefers *measured* completion).
+   Drop the older EB when that projection says the newest won't otherwise
+   land. Static FFD thresholds are guesses; the reader view makes the
+   projection possible.
 
-5. **Voter self-throttling.** The most aggressive use. A voter observing
-   `PeerRTT.quantile 0.95` far above the CIP-0164 assumption could conclude
-   "I have no realistic chance of completing the full pipeline in 7 s" and
-   refuse to vote for that round — better than voting and later failing to
-   diffuse the certRB. This trades quorum size for quorum quality: fewer
-   votes, but the ones cast are more likely to actually diffuse.
+5. **Voter self-throttling.** The most aggressive use, and the one that
+   most needs the robust signal. The decision is FFD's own "am I going to
+   make my 7 s deadline?" (item 4): project this round's completion from the
+   voter's *observed fetch progress* — the live rate on the closure actually
+   arriving, against the bytes still unfetched and the time left — and bow
+   out if it won't finish, rather than voting and later failing to diffuse
+   the certRB. Anchoring on observed progress is essential, not incidental:
+   because it is direct measurement, a set of peers inflating their echoed
+   RTT cannot trick the voter into standing down (see *Why this doesn't come
+   for free*, below). `PeerRTT.quantile` above the CIP-0164 assumption is at
+   most a coarse pre-fetch prior and a mesh-health cross-check. This trades
+   quorum size for quorum quality — fewer votes, but the ones cast are more
+   likely to diffuse.
 
 The interesting property that runs through 3–5: they let a node *voluntarily
 degrade* under stress in ways the static analysis can't. The report's
@@ -611,18 +664,218 @@ degrade* under stress in ways the static analysis can't. The report's
 stressed voters bow out could keep the quorum threshold met among the
 healthier subset — turning a hard cliff into a graceful degradation.
 
+### Detecting mesh-wide stress
+
+Behaviours 3 and 5, and the livelock stabiliser below, all want the same
+gate: back off only when the mesh is *broadly* overloaded, not when one or a
+few peers are struggling — which is the normal background and means nothing.
+The per-peer machinery already draws that line in one special case: the
+cross-peer **common-mode reject** of
+[`improved-peer-ranking.md`](improved-peer-ranking.md) suppresses a stall
+seen on *every* peer at once as our-side-or-network, not any peer's fault.
+Mesh-stress detection generalises it from synchronised *stalls* to
+synchronised *degradation*, and poses it as a belief we update rather than a
+threshold we trip.
+
+**The observation, normalised per peer.** Absolute rates can't be compared —
+a far peer is legitimately slow — so score each peer against *its own*
+baseline (the peer-ranking prior `μ_p`): is its recent delivery (estimate,
+or measured `T_wait`) more than a margin below `μ_p`? The per-tick
+observation is the count `x` of such peers out of `N` active; a large `x/N`
+is a *correlated* dip below per-peer norms — the signature of a mesh event
+rather than of the ever-present few slow peers. A second, slower channel
+guards the *sustained* case, since the adaptive baselines eventually follow
+a lasting slide and stop firing: the mesh's aggregate delivery against the
+**fixed** CIP-0164 envelope (the self-diagnosis comparison above), which
+cannot adapt away.
+
+**The belief, by recursive Bayes.** Rather than threshold `x/N`, carry a
+posterior `P(stressed)` over a latent mesh state that evolves *slowly* (two
+states with a low switch probability, or a continuous level on a random
+walk), updated each tick from the observation. This is the *dual* of the
+peer-ranking shrinkage — there we borrow the population to sharpen one peer;
+here we pool the peers to estimate what they *share*, the common shift — and
+it inherits three properties a bare index would have to bolt on:
+
+- *Hysteresis, from the transition prior.* A state a priori slow to switch
+  means one noisy tick barely moves the posterior while sustained correlated
+  evidence moves it fast — the damping the adaptive behaviours require,
+  derived rather than dialled in, with no separate band.
+- *Small-`N` shrinkage, from conjugacy.* With `x ~ Binomial(N, θ)` under a
+  Beta prior on θ, the posterior is Beta and *wide* when few peers are
+  active, so "2 of 3 down" yields low belief on its own. "Sharpens with peer
+  count" is then just the posterior tightening as `N` grows, not a fallback.
+- *Reliability-weighting.* Weight each peer's evidence by its own precision
+  (coverage, variance), so a well-established peer counts and a thin or new
+  one barely does — the same `σ²/τ²` decomposition the coverage scale `k`
+  uses, now on the shared factor. Pool it *robustly* as well — a median or
+  trimmed aggregate over the per-peer evidence, not a raw mean — so a few
+  outlier or adversarial peers cannot swing the belief: the "median, not
+  worst" guard, applied to the whole distribution.
+
+**A second dimension: mempool fragmentation.** The same filter generalises
+past transport. Failing pre-diffusion — the referenced txs not yet in the
+local mempool when an EB arrives — shows up as an elevated *observed `π₁`*
+(the missing-tx fraction; *Diagnosing pre-diffusion* below), and when that
+is **persistent across rounds and broad across EB sources** (the mempool
+systematically behind whoever produced the block, not one front-running
+producer) it is a second stress tell. Keep it a second latent dimension
+rather than folding it into transport, because the two are distinct: a
+healthy pipe can coexist with a fragmented mempool (a gossip pathology,
+partition, or withholding). The joint belief over `{transport-stress,
+mempool-fragmentation}` is then the continuous form of the
+[failure-mode diagnostic table](#the-failure-mode-diagnostic-table) below —
+its quadrants are the belief's modes, and its transport-vs-`π₁` cross is the
+causal split (elevated `π₁` *with* degraded transport is one cause driving
+both; *with* a healthy pipe is the distinct pre-diffusion failure).
+
+The two dimensions drive the same back-off lever through *different terms of
+the estimate*, which keeps the coupling clean: transport stress raises the
+**rate** term (`ramp + estBurstS`), while mempool fragmentation raises the
+**size** term — a fragmented mempool makes fetchers cache-miss and pull the
+missing txs, so the effective closure balloons. That is exactly the
+"failing pre-diffusion → larger closure fetches" effect noted elsewhere, and
+behaviour 3's size-aware sizing already caps `S_EB_tx` when `size` rises,
+for the same certification-budget reason. One belief, two entry points.
+
+**Deciding, and by cause.** Act when `P(stressed)` crosses a point set by the
+*asymmetric loss* — a missed overload risks the livelock cascade, a false
+backoff costs some throughput — not a hand-picked threshold. Separate the
+cause with a third state, {healthy, network-stressed, self-paused}, where
+agreement between app-layer RTT and kernel `tcpi_rtt` is the observation that
+tells a real path slide from our own GC/scheduler pause: back off production
+under *network* stress, where shedding load helps; don't bother under a
+self-pause, where it doesn't. A parallel split is spatial — cluster the
+degraded peers by region or path: tight clustering is a regional partition
+or regional congestion rather than global overload, and calls for routing
+around the region, not a mesh-wide back-off.
+
+**The lever, and the cost.** On high belief, cap `S_EB_tx` below the CIP
+ceiling (the [Cascade to livelock](#cascade-to-livelock-bounding-sustained-overload-failure)
+stabiliser), trim voting commitment (behaviour 5), defer non-urgent fetches;
+release as the belief decays, the transition-prior damping keeping the
+release from synchronising across the mesh. The filter is O(1) per tick — one
+conjugate Beta update and one multiply-normalise on the state posterior — so
+it costs nothing over counting, and reuses the per-peer `μ_p`, `T_wait`, and
+common-mode signals already maintained.
+
+**Calibration and validation.** The filter's knobs come from the testnet
+traces, not from feel. The transition prior follows the measured
+autocorrelation timescale of degradation episodes — how long stress
+actually persists — so its built-in hysteresis matches reality rather than a
+guessed horizon.
+
+The decision threshold — how high `P(stressed)` must climb before we back
+off — is set by weighing the two mistakes, whose costs are lopsided:
+*missing* a real overload risks the livelock cascade, whereas a *false*
+backoff merely forfeits some throughput for a round. That imbalance is the
+**asymmetric loss**, and because a miss is far dearer than a false alarm it
+pulls the trip point well below an even 0.5 — the valve fires early on
+purpose.
+
+That threshold only means something if the belief is **calibrated** — if its
+numbers mean what they say. A calibrated `P(stressed) = 0.8` means that
+across all the moments it read 0.8, the mesh really was stressed about 80%
+of the time; one that reads 0.8 when the truth is nearer 50% is
+overconfident and would trip wrongly. Two standard tools measure this
+against the recorded outcomes. A **reliability diagram** bins the
+predictions and plots, per bin, the average predicted probability against
+the observed frequency of stress — perfect calibration lies on the diagonal,
+and departures show over- or under-confidence. The **Brier score** condenses
+the same check into a single number: the mean squared gap between the
+predicted probability and the 0/1 outcome (lower is better). Where either
+shows miscalibration, the prior and threshold are adjusted to close it.
+
+Finally, the belief earns its place as a *safety valve* only if it *leads*
+certification failures by enough margin to act on — measured by its
+cross-correlation with the failure-autocorrelation series (below). A signal
+that merely coincides with failures is a diagnosis, not a valve.
+
+### Traces for offline study
+
+Studying an episode after the fact — measuring the lead, fitting the
+transition prior, checking calibration — needs the right traces, and the
+governing principle is to **log the belief's inputs, not just
+`P(stressed)`**. A logged belief can only be replayed under the parameters
+that were live when it was written; the observations behind it can be re-run
+through the filter under *any* transition prior or threshold, which is
+exactly what re-tuning and calibration require. Emit three streams on one
+monotonic clock, each carrying a slot/round reference for alignment.
+
+**The mesh-stress tick** — one record per filter update (≈ 1 Hz, faster if
+episodes are short):
+
+- the timestamp and current slot;
+- the belief `P(stressed)` and its components `P(transport)`, `P(mempool)`
+  (and the three-state cause posterior, if run);
+- *the observation that drove the update* — `x` (peers below their own
+  `μ_p` by the margin) and `N` (active peers), the robust aggregate value,
+  the aggregate `π₁` over recent EBs, the envelope ratio (measured
+  time-to-deliver ÷ CIP-0164 budget), the app-vs-kernel-RTT agreement
+  summary, and the per-region degraded counts;
+- the filter parameters in effect (transition probability, threshold,
+  margins), so a replay knows the live configuration it is reproducing.
+
+**The round outcome** — largely the per-EB certification log already
+proposed as the campaign's #1 measurement
+([`leios-priority-measurement.md`](leios-priority-measurement.md)), one
+record per round:
+
+- the slot/round id and timestamp (same clock);
+- `certified?` / `failed?` and the failure mode;
+- the per-EB observed `π₁`, the closure size actually fetched, and the
+  fetch's `T_wait`.
+
+This is both the outcome series the belief is cross-correlated against and
+the source of the failure-autocorrelation series itself.
+
+**Valve and action markers** — one record per event:
+
+- the timestamp, whether the belief crossed the arm or the release
+  threshold, and the action taken (the `S_EB_tx` cap applied, a voter
+  bow-out, a deferred fetch).
+
+These delimit episodes and carry the follow-on question past lead — whether
+acting actually helped.
+
+A fourth stream is optional and *sampled*: a **per-peer snapshot** (peer id,
+region, current estimate / `T_wait`, `μ_p`, coverage/precision, degraded
+flag, app-vs-kernel RTT), taken every few seconds or on threshold crossings
+rather than every tick. It is too heavy for the hot path, but it
+reconstructs *which* peers led and the spatial structure when an episode
+warrants a closer look.
+
+What each analysis then draws on:
+
+- **Lead** — the lag at peak cross-correlation of the `P(stressed)` series
+  against the failure indicator, segmented per episode by the markers.
+- **Transition prior** — the persistence timescale read off the observation
+  series' autocorrelation.
+- **Calibration** — the `P(stressed)` samples binned against the realised
+  "stressed" outcome (defined from the round log: the round failed, or
+  `T_wait` / `π₁` breached a margin), scored as a Brier score or reliability
+  diagram.
+- **Re-tuning** — replay the observation records through the filter under
+  candidate parameters; the live node never has to reproduce a configuration.
+
 ### Why this doesn't come for free
 
 Three problems, in decreasing order of severity:
 
-1. **Adversarial gaming.** A peer that deliberately delays echoing our
-   cookies inflates our locally-observed RTT to that peer. If we react by
-   demoting the peer, that's fine (self-correcting). But if we react by
-   throttling *our own participation* (self-throttling, item 5), a small
-   colluding set of peers can push a targeted voter out of the committee.
-   Mitigation: aggregate across peers (a single bad peer only pollutes one
-   bucket in the RTT window), and require the degradation to be broad —
-   measured against the *median* of our peers, not the worst.
+1. **Adversarial gaming — being tricked into standing down.** A colluding
+   set that delays echoing our cookies inflates our locally-observed RTT to
+   them. Against *peer demotion* this is self-correcting — a peer that
+   echoes slow ranks itself down and we route around it. The dangerous
+   reaction is *self-throttling* (item 5): if a bow-out keyed on
+   locally-observed RTT, a small colluding set could inflate it and push a
+   targeted voter out of the committee. The primary defence is structural,
+   and it is why item 5 keys on observed progress: **base the bow-out on the
+   closure bytes actually arriving, not on RTT.** A colluder can delay its
+   echoes but cannot make the payload we are receiving appear absent — a
+   voter on track to finish votes regardless of an inflated RTT. Aggregating
+   across peers (median, not worst) and the cross-peer common-mode reject —
+   a genuine mesh-wide slowdown shows on *all* peers at once, an attack on a
+   few — are secondary cross-checks.
 
 2. **Feedback loops in the mesh.** If some nodes self-throttle and others
    don't, the ones still voting have to carry more of the diffusion load,
@@ -704,12 +957,14 @@ node needs.
 ### The two signals
 
 **Transport-layer** (mux-layer, from the branch's traces).
-Per-mini-protocol DeltaQ traces bucketed to tx-submission give per-peer
-RTT for `RequestTxIds` → `ReplyTxIds` and `RequestTxs` → `ReplyTxs`
-exchanges, throughput of `ReplyTxs` bodies (bytes/sec of tx traffic
-actually flowing), and channel liveness (is the peer responding at
-all?). Interpretable as *"how healthy is the tx-gossip pipeline right
-now, per peer?"*
+Per-mini-protocol DeltaQ traces bucketed to tx-submission give, per peer,
+the **time-to-deliver estimate** for the tx exchanges — `ramp(RTT) +
+estBurstS × size` over `RequestTxs` → `ReplyTxs` (and the lighter
+`RequestTxIds` → `ReplyTxIds`) — folding round-trip and throughput into one
+figure, with a dead channel (the peer not responding at all) the
+degenerate case. Interpretable as *"how quickly can the tx-gossip pipeline
+actually deliver right now, per peer?"* Raw per-exchange RTT is a component
+of that estimate and a cross-check, not the verdict on its own.
 
 **Application-layer** (from EB processing, not mux). At each EB
 arrival, cross-reference the EB's referenced tx-hash list against the
@@ -724,8 +979,12 @@ resolution. Both are needed.
 
 ### The failure-mode diagnostic table
 
-Composing the two gives a diagnostic that distinguishes qualitatively
-different failure modes:
+Composing the two — each judged against its per-region-pair baseline
+(below) — gives a diagnostic that distinguishes qualitatively different
+failure modes. **Transport: Degraded** means the tx-delivery *estimate*
+(or the measured completion of `RequestTxs → ReplyTxs`) sits above baseline
+— round-trip and throughput together, not a raw-RTT threshold; **π₁:
+Elevated** means the missing-tx fraction sits above baseline.
 
 | Transport health | Observed π₁ | Interpretation | Response |
 |---|---|---|---|
@@ -735,26 +994,35 @@ different failure modes:
 | Degraded | Normal | Slow gossip but overall state healthy — a caching/burst effect, or a lagging monitor whose window hasn't caught up. | No action; sanity-check the transport metric. |
 
 The **Degraded × Elevated** row deserves a *severity* distinction in
-practice. A mild version — transport RTT up 2×, π₁ from 0.06 to 0.15 —
-is the transient signature this row identifies. A severe version —
-transport RTT up 10×, π₁ from 0.06 to 0.4 — is a compound failure
-warranting the same response as *Normal × Elevated* (throttle
-production, refuse to vote). Baseline calibration on the testnet is
-what tells you where "mild" ends and "severe" begins for each
-region-pair.
+practice, scaled by how far the delivery estimate and π₁ sit above
+baseline. A mild version — delivery time modestly up, π₁ from 0.06 to 0.15
+— is the transient signature this row identifies. A severe version —
+delivery time several-fold up, π₁ from 0.06 to 0.4 — is a compound failure
+warranting the same response as *Normal × Elevated* (throttle production,
+refuse to vote). A raw RTT multiple is at most a *cross-check on cause*
+here — a high app-RTT against a healthy kernel RTT points at echo-holding
+rather than a congested path — not the severity measure itself. Baseline
+calibration on the testnet is what tells you where "mild" ends and "severe"
+begins for each region-pair.
 
 The value of the split is that "pre-diffusion is failing" is currently a
 *single conflated signal* in the report. A production node armed with
 the transport-vs-outcome split can react to *which kind* of failure is
 in play, and reserve the strongest responses (refusing to vote,
-alerting operators) for cases that actually warrant them.
+alerting operators) for cases that actually warrant them. And this table is
+the *discrete* reading of the mesh-stress joint belief
+([Detecting mesh-wide stress](#detecting-mesh-wide-stress) above) over
+`{transport-stress, mempool-fragmentation}` — its four quadrants are that
+belief's modes. A live node runs the belief, with the hysteresis and
+small-`N` shrinkage that come with it; the table stays the offline
+diagnostic snapshot.
 
 ### Baseline is a prerequisite
 
 The table's "Normal" and "Elevated" categorisations are only useful
-with a per-region-pair baseline distribution — mean and tail of
-tx-submission RTT and throughput, mean and tail of observed π₁, all
-measured under representative load. A week of the testnet campaign's
+with a per-region-pair baseline distribution — mean and tail of the
+tx-delivery estimate (or measured `RequestTxs → ReplyTxs` completion),
+mean and tail of observed π₁, all measured under representative load. A week of the testnet campaign's
 baseline collection (see
 [What a good testnet campaign looks like](#what-a-good-testnet-campaign-looks-like)
 above) establishes those baselines. Without them, the categorisation is
@@ -809,6 +1077,44 @@ with measurements, compare outputs.
 
 This alone would settle whether the 14% (Mathis) or 99% (CUBIC) figure at
 12 MB is closer to reality on a given mesh.
+
+**Stratify, and sample the tail.** That per-hop CDF is only as good as
+its conditioning. Its *tail* — the slow completions that set
+$F_{\text{full}\mid C}$ — is regime-dependent, so pooling across regimes
+makes the measured tail a mixture artifact (heavy because a slow regime
+leaked in, or light because fast ones dominate the count). Bin the
+per-burst samples by message size, RTT, loss, and congestion control,
+and build the tail *within* each bin. This is the per-hop
+*transfer-time* variance the
+[`leios-conditional-diffusion.md`](leios-conditional-diffusion.md#per-hop-cdf-direct-timing-or-estbursts-reconstruction)
+model consumes; the aggregated sample's per-SDU `estDeltaQVVar` is a
+different, low-level quantity — within-burst micro-jitter, a
+CC-smoothness diagnostic (BBR pacing vs CUBIC ACK-clocking), not this
+input.
+
+The catch is sample count, and it is worse than it looks. The per-hop
+tail must be resolved *deeper* than the per-node deficit you ultimately
+care about: since one slow hop makes a slow path, a per-node deficit of
+~1e-4 needs the per-hop tail down to ~1e-4/E[hops] ≈ a few×1e-5 — i.e.
+~1e⁵–1e⁶ bursts *per bin*, from the raw per-burst stream
+(`TraceRecvBurstSDU`, shipped selectively per the trace-collection
+section), not the aggregated 10 s sample. Aggregate volume doesn't
+rescue it: ~100 nodes × ~30k EBs/week ≈ 3e6 per-hop transfers sliced
+into dozens of bins is only ~10⁴/bin — short by one-to-two orders in the
+sparse (rare-RTT/loss) bins that often matter most, with no closed form
+to interpolate BBR's tail from a few moments (cf. the
+[tail-power caveat](leios-conditional-diffusion.md#tail-power-caveat)).
+
+So reserve the per-hop route for what it is uniquely good at:
+*prediction* — convolving the measured per-hop CDF over a *different*
+topology (i.e. a different path-length distribution) or a *hypothetical*
+CC deployment (the BBR-on-far-peers what-if). For the *headline* $F_{\text{full}\mid C}$ itself, skip the
+decomposition and measure the end-to-end per-node arrival CDF directly
+from the per-EB arrival log: $F_{\text{full}\mid C}$ is a per-EB event
+(did all $N$ nodes receive this EB by $t$), so ~30k EBs/week resolves
+its deficit to ~1e-4 by rule-of-three — one composed number, the per-hop
+variance already baked in over the real paths, no i.i.d. assumption and
+no per-hop tail to sample.
 
 ### What only needs a topology snapshot (cheaper than correlation)
 
@@ -1223,8 +1529,8 @@ certification success rate above the underlying capacity ceiling.
 
 **The stabilizing lever is adaptive body sizing at production
 time, not TxCache.** A producer observing degraded mesh health
-(previous-round certification outcome, local `PeerRTT` /
-`estBurstS` degradation, mempool-vs-pre-diffusion gap) voluntarily
+(previous-round certification outcome, a degraded local **delivery
+estimate**, mempool-vs-pre-diffusion gap) voluntarily
 caps $S_{EB\text{-tx}}$ below the CIP-0164 ceiling — cutting the
 per-round load until certification recovers. See
 [`leios-conditional-diffusion.md`'s lever 2](leios-conditional-diffusion.md#2-adaptive-body-sizing-at-production-time)
@@ -1478,6 +1784,26 @@ Praos headers) behind a 12 MB closure on a *shared* connection:
    "threatening freshest-first delivery or even motivating inflations
    of L_vote and/or L_diff" (CIP-0164:1436-1439).
 
+**Congestion control is orthogonal to most of this.** A recurring hope
+is that switching the bulk flow's controller (CUBIC → BBR) relieves the
+couplings. On a *shared bearer* it mostly does not: CC governs the rate
+the socket drains, not the *order* of bytes within one sequence space,
+so it cannot let a vote jump ahead of closure bytes the mux already
+queued in front of it. Couplings 1, 2 and 4 are byte-ordering effects,
+untouched by the controller. CC touches only coupling 3, and only
+indirectly through loss/retransmit frequency: on a non-congestive-loss
+path BBR drains the closure bytes ahead of a vote faster and stalls
+in-order delivery less often — a latency *gain*, but via the throughput
+mechanism, not queue discipline — while on a *congestive* bottleneck the
+advantage erodes or inverts: BBR's overshoot (STARTUP dominates for
+these short transfers) is loss-blind (v1; v3 less so), so it can sustain
+loss rather than backing off as CUBIC would, and the extra loss feeds
+coupling 3's stalls. The bufferbloat
+resistance that makes BBR a good latency neighbour is a *cross-flow*
+effect: it needs the vote traffic on a *separate* flow to bite (see
+[connection separation](#connection-separation-for-latency-critical-traffic)),
+not a shared bearer.
+
 ## Two-instance LeiosFetch: measure the mitigation
 
 The CIP's own suggested fix for coupling (4) (CIP-0164:1439-1443):
@@ -1505,8 +1831,9 @@ instance must be on a separate connection.
 ## Composing with mux WFQ
 
 Scheduling *between* the two instances (and between Leios and Praos
-generally) is what the `origin/mw/mux-single-peer-performance` branch
-(merged PR #5351) adds to the mux: weighted fair queuing over egress
+generally) is what an open draft PR (branch
+`origin/mw/mux-single-peer-performance`) adds to the mux: weighted fair
+queuing over egress
 queues, plus a per-protocol burst token bucket. WFQ's
 proportional-share semantics maps directly onto the CIP's *tolerant*
 ("does not need to be perfectly strict", CIP-0164:1187-1209)
@@ -1581,13 +1908,31 @@ Three ways to separate, in increasing divergence from today's model:
 - **QUIC** — the principled middle ground: independent streams within
   one UDP-based connection, so a lost packet stalls only *its* stream
   (escapes #3 like separate connections) but with built-in congestion
-  control, reliability, and encryption (unlike raw UDP) over a single
-  connection (unlike a second TCP bearer). Cost: adopting QUIC in a
+  control (userspace, per-connection — CUBIC/BBR selectable, not fixed;
+  one controller per connection, not per-stream), reliability, and
+  encryption (unlike raw UDP) over a single
+  connection (unlike a second TCP bearer). One residual: the shared cwnd
+  means QUIC escapes the *delivery-order* stall (#3) but not a
+  connection-wide *rate* coupling — a loss cuts the whole connection's
+  window, and bulk saturating it can briefly (~1 RTT) delay an urgent
+  send. But that is soft and priority-schedulable (the scheduler hands
+  the window to the urgent stream; bulk absorbs the cut; leaving cwnd
+  headroom mitigates it) — a mild #2, not the hard #3. Cost: adopting
+  QUIC in a
   stack whose mux is TCP today — a large change — but it is the option
   that solves the head-of-line coupling *without* the raw-UDP bounding
-  problem or the two-connection overhead.
+  problem or the two-connection overhead. But being UDP-based it
+  *inherits raw UDP's reachability caveat*: a firewall permitting only
+  the TCP node port blocks QUIC too. It handles NAT-binding *maintenance*
+  better than raw UDP (built-in keep-alives, connection migration), but
+  the binary "is UDP allowed at all" it cannot escape. In Cardano's
+  *permissionless* operator base that reachability dependency — on
+  thousands of operators' firewalls no one controls — is arguably its
+  biggest weakness, bigger than the one-time engineering cost. So QUIC
+  needs a TCP fallback (as every HTTP/3 deployment ships), and its
+  HOL/priority wins land only on UDP-reachable paths.
 
-Two caveats apply to *any* separation:
+Three caveats apply to *any* separation:
 
 - **It gives up the single-bearer streaming properties.** One TCP
   bearer per peer is a single ordered, reliable, congestion-controlled
@@ -1605,6 +1950,43 @@ Two caveats apply to *any* separation:
   with the bulk flow. Being tiny it wins its share easily unless the
   NIC is truly saturated, but "separate connection" is not "separate
   bandwidth".
+- **It surrenders the mux's bandwidth arbitration, inverting
+  Praos-over-Leios.** On one bearer the mux scheduler (WFQ) can weight
+  Praos *above* Leios; split the bulk flow off and the egress bottleneck
+  arbitrates the two connections by priority-blind per-flow TCP fairness,
+  so the single Leios closure fetch becomes co-equal (~50%) with the
+  *entire* Praos suite on the main bearer — worse under fan-out, where
+  per-flow fairness rewards Leios's many concurrent closure-serving
+  flows. BBR compounds it (its design is to *not* defer — the opposite
+  of the requirement). Restoring the priority needs an *external*
+  scheduler: local egress qdisc priority-classing (moving the guarantee
+  from the in-process mux to per-node OS config — gaps 13/16), or a
+  scavenger CC (LEDBAT) that yields but sacrifices Leios throughput.
+  QUIC is the exception — one cwnd plus internal stream priority keeps
+  Praos>Leios without splitting into competing flows.
+
+**Once separated, the bulk flow's congestion control becomes a latency
+lever for the urgent flow.** They now share the bottleneck as
+independent flows, so the bulk controller's queueing discipline is felt
+by the urgent flow. A CUBIC bulk flow fills a deep buffer until loss
+(bufferbloat), inflating the standing queue the vote flow must traverse;
+BBRv3 caps its inflight near one BDP and periodically drains, holding a
+shallower queue — so BBR bulk is a *better latency neighbour* than
+CUBIC. Two precisions keep this honest: BBR bounds the queue *by model*
+(inflight ≈ BDP, windowed min-RTT filter, periodic ProbeRTT), not by
+throttling on observed RTT rise, so it *reduces* rather than eliminates
+the standing queue; and its help scales with the BBR-managed *share* of
+the bottleneck load — it cannot undo a *third* flow's bufferbloat, so
+scheduling (`fq`/AQM/priority-classing the vote flow) stays the robust
+isolation tool, BBR complementary to it. That share is favourable here,
+though: EB closures are the dominant bulk on the connection and are our
+own egress, so putting them on BBR manages most of what would bloat the
+buffer — the latency benefit largely lands even without AQM tuning. This
+is the flip
+side of the shared-bearer note in
+[the intra-connection couplings](#the-intra-connection-head-of-line-couplings):
+CC is orthogonal to head-of-line blocking on one socket, but a real
+lever once the flows are separated.
 
 Net: for votes — tiny, signed, loss-tolerant, deadline-critical — a
 separate channel is well-motivated, and QUIC streams (or, more
