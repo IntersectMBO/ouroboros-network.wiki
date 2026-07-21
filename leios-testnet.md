@@ -687,7 +687,10 @@ rather than of the ever-present few slow peers. A second, slower channel
 guards the *sustained* case, since the adaptive baselines eventually follow
 a lasting slide and stop firing: the mesh's aggregate delivery against the
 **fixed** CIP-0164 envelope (the self-diagnosis comparison above), which
-cannot adapt away.
+cannot adapt away. This two-channel split — relative dip-count for speed,
+fixed envelope for the frame — is the *relative signals, absolute anchors*
+invariant of
+[`improved-peer-ranking.md`](improved-peer-ranking.md#relative-signals-absolute-anchors).
 
 **The belief, by recursive Bayes.** Rather than threshold `x/N`, carry a
 posterior `P(stressed)` over a latent mesh state that evolves *slowly* (two
@@ -1527,6 +1530,48 @@ Under sustained saturation on any of these axes, TxCache lowers
 the marginal cost of a failed round but does not raise the
 certification success rate above the underlying capacity ceiling.
 
+**What sustains it: tx-submission starvation.** The engine of the
+cascade is a competition for bandwidth. EB bodies, closure fetches,
+votes and certRBs are *time-critical* — they must diffuse within the
+round deadline — and the reactive closure-fetches a cache-miss forces
+are the most urgent of all, so under sustained max-size load this round
+traffic crowds out the *proactive* tx-submission gossip that
+pre-diffusion depends on. Starved, gossip falls behind: transactions no
+longer reach mempools *before* the EB that references them, so nodes
+cache-miss and must fetch the missing txs reactively — itself more
+time-critical load, starving gossip further. The loop is self-reinforcing
+and *bistable*: a healthy equilibrium (gossip ahead, cache-hits, cheap
+rounds) and a collapsed one (gossip starved, every closure ballooned, the
+ballooning sustaining the starvation). It is the shape behind π₁ climbing
+with utilisation — ≈ 0.44 cache-miss at >85 % load versus ≈ 0.06 at low
+load. The collapse is a *hysteresis, not a transient*: it does not clear
+as caches "warm," because the txs keep arriving only *reactively and
+late*, never *ahead* of the next EB as a cache-hit requires; and because
+the starvation is mesh-wide, honest producers taking over does not escape
+it — their gossiped txs are behind too, so honest rounds balloon and fail
+identically, while failed rounds recycle their transactions so the backlog
+persists without fresh arrival.
+
+**The relief that arrives regardless of our lever: a gap in block
+production.** Because production is Poisson, long interblock gaps recur in
+which no EB is minted; in one, the time-critical traffic pauses, the
+in-flight reactive fetches drain, and gossip reclaims the bandwidth —
+mempools catch up, caches warm *ahead* of the next EB, and when production
+resumes that EB certifies cheaply, flipping the mesh back to the healthy
+equilibrium and holding it there. The backlog is mempool-bounded, so a
+catch-up-length gap arrives with probability 1: on a sparse
+(Praos-cadence) schedule the collapse is a *repeated transient* that heals
+on the next long gap *whether or not the adaptive lever exists* — the gap
+is a natural throttle. Two caveats bound this free relief: it weakens as
+the EB-issuance rate rises (a dense schedule makes catch-up-length gaps
+rare — the sweep under *Measurement recipes* pins this), and it heals only
+this bandwidth-starvation route — a failure driven by voter saturation or
+vote-withholding is independent of production gaps. (Its adversarial
+exploitation is
+[`threat-model-additions.md`'s T42](threat-model-additions.md).) The lever
+below does *deliberately and immediately* what the gap does *passively and
+eventually*.
+
 **The stabilizing lever is adaptive body sizing at production
 time, not TxCache.** A producer observing degraded mesh health
 (previous-round certification outcome, a degraded local **delivery
@@ -1545,6 +1590,31 @@ sustainable body size. Under a well-tuned adaptive-sizing loop,
 TxCache is the amortization that keeps retry cost bounded during
 convergence. Under a mis-tuned or absent adaptive lever, TxCache
 alone does not prevent the runaway.
+
+#### The adversarial variant: two tiers
+
+An adversary maps onto the mechanism above in two tiers. The *cheap* tier is
+the work-side collapse kicked deliberately — max-size, cache-poisoned EBs
+(closure poisoning) on the slots it wins, plus a mempool flood — but it is
+stake-gated and body-size-dependent, so it self-heals just as above (the
+lever throttles honest rounds, or the next production gap clears them) and
+degrades throughput to a floor rather than livelocking. The *expensive* tier
+is the one that survives both escapes: a continuous, body-size-independent
+overload — voter-quorum saturation (T36/T37) plus vote-withholding (T21) —
+that fails even throttled honest rounds by clogging voter reception
+regardless of EB size, and that no production gap touches. Only there is
+honest backoff counterproductive: it donates the capacity the saturator
+reoccupies (the safe-directional boundary of
+[`improved-peer-ranking.md`](improved-peer-ranking.md#relative-signals-absolute-anchors)),
+so the stabiliser run unconditionally *accelerates* the collapse. The
+defences therefore split — enforcement and producer attribution for the
+cheap tier, resource defences (bandwidth caps, quorum hardening,
+reoccupation-gated backoff) for the expensive one:
+[`threat-model-additions.md`'s T42](threat-model-additions.md). The
+induced-failure recovery experiment below reproduces both: hold a producer
+subset at max body size and confirm honest rounds still recover (cheap tier);
+add continuous saturation of a committee slice (`tc netem`) plus withheld
+votes and confirm recovery does *not* occur (expensive tier).
 
 #### Measurement recipes
 
@@ -1612,6 +1682,18 @@ Controlled experiments that induce the failure mode.
   $\Pr(\text{recovery within } k \text{ rounds})$ as a function
   of load. A regime where recovery time diverges beyond the
   tx-arrival timescale is where livelock lives.
+- *EB-issuance-rate (production-gap) sweep.* Vary the EB rate — or
+  inject synthetic long gaps — while holding a producer subset at max
+  body size (the work-side kick), and measure recovery probability
+  against rate. Per
+  [`threat-model-additions.md`'s T42](threat-model-additions.md), a
+  *sparse* (Praos-cadence) rate should let the work-side collapse heal
+  across the next long interblock gap with no lever, whereas a *dense*
+  rate makes healing gaps rare and the collapse persists — turning the
+  EB-density dependency from a stated open question into a measured
+  onset curve. Run it with the continuous voter-saturation channel off
+  (the gap heals) and on (it does not) to separate the work-side route
+  from the schedule-independent one.
 
 **Tuning the stabilizing lever.** Once producers use adaptive
 body sizing, calibrate its response.
