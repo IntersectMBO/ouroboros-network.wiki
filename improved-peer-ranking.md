@@ -730,6 +730,29 @@ positive feedback and no absolute cross-check, this protection is gone, so
 extending the machinery means re-checking all three parts rather than
 assuming they carry over.
 
+**The safe-directional boundary.** The third part has a boundary worth
+naming, because a live attack sits exactly on it. "Safe-directional ⇒
+negative feedback" holds only while the load an action sheds is load the
+*same loop* controls. If a *continuous* adversary outside the loop reoccupies
+the capacity a safe-directional backoff frees — the expensive tier of the
+sustained-overload livelock in
+[`leios-testnet.md`](leios-testnet.md#cascade-to-livelock-bounding-sustained-overload-failure)
+and [`threat-model-additions.md`'s T42](threat-model-additions.md), where a
+saturator floods the voter quorum regardless of anyone's body size — then
+backing off is a capacity *donation*, and the loop drives honest load toward
+zero while the adversary sustains the overload. Safe-directionality is
+self-*defeating* on that continuous channel. (A merely *stake-gated*
+attacker, one who over-produces only on the slots it wins, does not trigger
+this: it cannot reoccupy honest rounds, so honest backoff there heals — the
+boundary is specifically about a continuous, out-of-loop load.) The repair
+keeps the principle and guards the action: back off only while the shed load
+actually reduces the *total*, and where it does not — a continuous adversary
+is refilling — switch from self-shedding to *attribution and denial*,
+deprioritising the party that will not share the loop's restraint. Conviction
+still rests on the absolute anchor; what changes is the recognition that the
+safe direction is only safe when those bearing the restraint are the ones
+generating the load.
+
 ## Smaller points
 
 - **Your own GC is a confound for the gate.** A GC pause makes us
