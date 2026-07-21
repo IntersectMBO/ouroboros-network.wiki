@@ -678,7 +678,7 @@ clear of that trap:
   with it: `T_wait` against the real deadline, an absolute event (a missed
   deadline, an RTO-scale stall), or a fixed external envelope. It is the
   same reason a threshold must never be fed by the signal it gates (*Using
-  the RTT signals*: `G` co-moving with front-age would let a uniform-delay
+  the RTT signals*: `G` co-moving with cookie front-age would let a uniform-delay
   attack inflate both and never trip) — the anchor is chosen precisely
   because it *cannot* co-move.
 - **Act only safe-directionally, so the loop is negative feedback.** Every
@@ -804,7 +804,13 @@ consistency requirement. An independent RTT reference (kernel `tcpi_rtt` / hands
 is a nice-to-have for fast attribution, not a prerequisite. And all of
 this hardens the *prediction*: the ranking itself prefers
 directly-measured completion wherever a fetch has finished, where a pacer
-gains nothing.
+gains nothing. More broadly, it is one instance of the discipline the whole
+design follows — **relative signals, absolute anchors**: population-referenced
+quantities (the estimate, coverage, the baseline) allocate attention and
+weight confidence, while an absolute measurement that cannot drift with them
+(`T_wait`, a missed deadline) carries conviction, and actions only ever add
+caution. The mesh-stress and effective-diversity beliefs built on this
+machinery obey the same rule.
 
 ---
 
