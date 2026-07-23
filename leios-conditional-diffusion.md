@@ -27,8 +27,9 @@ announcing RB (CIP inclusion rule), so the binding constraint is
 next-RB arrival, and CIP Constraint 2 bounds full *transmission*
 against next-RB *processing* with some slack. A node that misses
 recovers via `MsgLeiosBlockRangeRequest` — at the cost of delaying its
-own chain adoption (the certified-EB "urgency inversion",
-CIP:1193-1198), not an instant safety break. So
+own chain adoption (the certified-EB "urgency inversion" — a certified
+EB becomes as urgent as the RB it blocks, CIP:1193-1198), not an instant
+safety break. So
 $F_{\text{full}\mid C}(14)$ is a *conservative proxy* for the safety
 margin, not a cliff edge.
 
@@ -54,12 +55,14 @@ conditional "given certification, everyone made it".
 
 *Where:*
 
-- $G(t)$ = the per-node EB-body arrival CDF from multi-hop diffusion.
-  This is `cdf_blended_delay(s_eb_body_kb)` in Yves's notebook —
-  itself a convolution of a per-hop transfer-time CDF (parameterised
-  by Mathis or CUBIC at assumed $p$ and RTT bins) with a path-length
-  distribution (regular random graph, 2500 nodes, degree 10, in the
-  current implementation).
+- $G(t)$ = the per-node end-to-end EB-body arrival CDF from multi-hop
+  diffusion. A node's arrival time is the sum of the per-hop times along
+  its path — so its distribution is the per-hop transfer-time CDF
+  convolved once per hop, mixed over the path-length distribution
+  (`cdf_blended_delay(s_eb_body_kb)` in Yves's notebook). The per-hop
+  CDF is parametrized by CC, loss, and RTT bins; the path-length
+  distribution comes from a regular random graph (2500 nodes, degree 10)
+  in the current implementation.
 - $N = 2500$ — honest nodes.
 - $M = 600$ — committee voters.
 - $\tau = 0.75$ — quorum threshold.
@@ -81,6 +84,24 @@ saturated to ~1 by $t_v$, that parameter is ~1, the factor pins to 1
 along with $P(C)$ and $G(t)^N$, and $F$ collapses to 1 trivially. It
 "bites" only when the arrival CDF is still climbing across $[t_v, t]$
 — larger payloads, higher loss, or longer RTT.)
+
+**Why the tail dominates when it bites.** When a real fraction of
+nodes are still receiving the EB between $t_v$ and $t$, the $G(t)^N$
+factor is what makes $F_{\text{full}\mid C}$ hinge
+on the *upper tail* of the arrival CDF rather than its centre. $G(t)^N$
+is (under the i.i.d. assumption of caveat 1) the probability that *all*
+$N \approx 2500$ nodes arrived by $t$ — a max-over-$N$, so it is governed
+by the slowest stragglers: the deficit $1 - G(t)$ in $G$'s upper tail.
+Raising to $N$ amplifies that deficit sharply — $G(14) = 0.999$ gives
+$0.999^{2500} \approx 0.08$, but $G(14) = 0.9999$ gives
+$0.9999^{2500} \approx 0.78$: a 10× change in the tail deficit swings the
+factor ~10×. And $G$'s tail is inherited, through the per-hop
+convolution, from the *per-hop* transfer-time tail — per-hop tail →
+(convolution over path length) → $G(t)$ tail → raised to $N$ →
+$F_{\text{full}\mid C}$. That is why the per-hop input must be
+characterised by its measured tail *shape*, not a mean-and-variance
+summary — the very information a symmetric-band description discards (see
+[Per-hop CDF](#per-hop-cdf-direct-timing-or-estbursts-reconstruction)).
 
 However, the 1.000 is *body-only* and *honest-case*.
 Body-only: $G$ is the 512 kB EB-body arrival CDF, not the up-to-12 MB
@@ -215,8 +236,9 @@ safety question once an adversarial producer is admitted.
 the single-origin per-hop convolution with a multi-source diffusion
 seeded from a random (baseline) or worst-case-clustered (adversarial)
 25%-node set, and evaluate the all-arrived probability over the
-*remaining* 75% in a 7 s window — a seeded percolation rather than a
-single expanding front.
+*remaining* 75% in a 7 s window — a *multi-source* spread from the
+scattered seed set, rather than the single wavefront broadening from one
+producer.
 
 **Measuring it** is a clean testnet injection (see
 [`leios-testnet.md`'s campaign adversarial menu](leios-testnet.md#what-a-good-testnet-campaign-looks-like)):
@@ -234,26 +256,108 @@ and a simple division nobody has done. Under $G_{\text{adv}}$ it is
 worse: the re-diffusing holders are whichever voters the adversary
 seeded, possibly a few high-stake nodes, concentrating egress further.
 
-## Supporting the analytical assessment
+## Grounding §5.6's inputs and caveats
 
-Our tracing produces empirical replacements for the formula's inputs.
+Our tracing produces empirical replacements for the formula's inputs,
+and lets us quantify the caveats it rests on.
 
-### Per-hop CDF from `estBurstS`
+### Per-hop CDF: direct timing, or `estBurstS` reconstruction
 
-Every response burst on the testnet gives one per-hop throughput
-sample (bytes-per-second on that hop under the actual congestion
-regime, actual $p$, actual buffering). Aggregated across many samples
-per peer-distance bin, this yields an empirical per-hop
-transfer-time CDF directly comparable to the report's analytical
-Mathis/CUBIC CDF. Substituting the empirical per-hop CDF into the
-convolution that produces $G$ yields an empirically-grounded $G$ that
-plugs directly into Yves's formula.
+Measure the per-hop transfer-time CDF *directly*: bracket each fetch at
+the driver — the request→full-reply latency, from `mkSimpleDriver`'s
+`recvMessage` (or, no code change, the `TraceSendMsg`/`TraceRecvMsg`
+timestamp gap it already emits); for a pipelined chunked fetch, the
+*batch* completion (all chunks in), not per-chunk. That number *is* the
+composed per-hop transfer time (RTT + peer processing + serialization +
+any loss/RTO), it captures the loss-recovery *tail* the safety property
+turns on, and it is CC-agnostic. Aggregated per peer-distance bin, these
+per-fetch times are the empirical per-hop CDF that plugs into the
+convolution producing $G$. Three caveats. Under **pipelining** (closure
+chunks) bracket the whole logical message — first request out to last
+reply in — not each chunk: per-chunk brackets are inter-arrival gaps
+with the RTT amortised away. It **folds in the upstream's serve time**
+(disk read/validate) — genuine per-hop diffusion delay, separable only
+as a mean (the intercept of a `T_wait`-vs-size regression, minus the
+cookie RTT). And if you **convolve your own per-hop `T_wait`** into $G$,
+that assumes hop-independence (caveat 1) and omits the handoff *between*
+hops — the notify-and-request latency from one node finishing its fetch
+to its downstream issuing the next, which neither hop's `T_wait` covers.
+Both are avoided by measuring $G$ end-to-end from the per-EB arrival log
+(the headline route), which needs no composition at all: the measured
+arrival already includes every hop and handoff, in situ.
 
-Coverage note: `estBurstS` supplies the throughput slope; the RTT
-distribution (per-peer, from `PeerRTT.quantile`) supplies the timing
-base — slow-start round durations and steady-state ACK-clocking.
-Together they define per-hop transfer-time as a function of message
-size, which is what the convolution needs.
+Or reconstruct it from the low-level DeltaQ signals: `estBurstS`
+supplies the throughput slope (seconds/byte from response bursts,
+independent of the assumed $p$ and CC law) and `PeerRTT.quantile` the
+timing base (slow-start round durations, steady-state ACK-clocking),
+together giving per-hop transfer time as a function of message size.
+Keep this for what direct timing can't do as easily — it *decomposes*
+the delay (a divergence is attributable to throughput vs RTT) and its
+size-slope lets you *predict* to sizes or topologies you didn't run
+(convolve over a different path-length distribution). But as a
+measurement of the completion-time distribution it is a proxy that
+misses the tail: prefer direct timing for the *number*, reconstruction
+for the *why* and the *what-if*.
+
+A caution common to all these routes: the machinery exposes two
+different dispersions, and only one is the model's input. What §5.6
+consumes is the per-hop transfer-time *distribution* — the spread of
+whole-message (per-burst) completion times across transfers,
+size-binned — which aggregating the burst samples into the per-hop CDF
+already yields. It feeds the model by being convolved into $G$, where
+(via the $G(t)^N$ amplification above) its upper tail sets
+$F_{\text{full}\mid C}$ — so it is the distribution's *shape*, its tail
+especially, that matters, not a single throughput number. What it is
+*not* is the per-SDU `estDeltaQVVar` the trace also emits: the ΔQ|G,S,V
+residual at SDU granularity (within-burst micro-jitter) — a useful
+low-level CC diagnostic (BBR's paced delivery vs CUBIC's ACK-clocked
+burstiness), but not the model input, and not recoverable *into* it,
+since per-SDU residuals are strongly correlated within a transfer (one
+ramp or loss-recovery stall delays many SDUs together). Sampling that
+slow per-hop tail densely enough — and per regime — to pin down the
+quantiles $F_{\text{full}\mid C}$ depends on is therefore a per-burst
+sample-count and stratification problem — see
+[`leios-testnet.md`](leios-testnet.md#what-deltaq-traces-give-you-directly).
+
+Congestion-control robustness. DeltaQ is a framework for composing
+outcome distributions, encoding delay and loss, regardless of their
+origin, which can be derived or empirical. In particular, building
+an analytical model of BBR CC is out of scope, but in our framework
+it is not necessary because we can build up our CDF of choice with inputs
+from measured data, such as the primitive per-hop delays. Such a CDF is
+CC-agnostic (and empirically grounds $G$). What *is* CC-specific is the report's
+*analytical* Mathis/CUBIC CDF — a loss-based-controller model; in
+measured data the BBR `estBurstS` shows up as roughly flat in $p$
+(throughput ≈ the bottleneck rate) instead of the CUBIC rise with loss,
+so the closed form no longer describes it. Two consequences, both
+absorbed by measurement:
+
+- *A mixed-controller mesh is just a mixture CDF.* "Fraction $f$ of far
+  peers run BBR" is a weighted sum of the BBR and CUBIC per-hop CDFs
+  (fast BBR hops, loss-limited CUBIC hops), which the convolution
+  composes without change — $f$ becomes a modelled parameter tying the
+  diffusion CDF back to the near/far design.
+- *The variance is measured, not derived.* Where the CUBIC model
+  *derives* the completion-time spread from the loss process, under BBR
+  the per-hop transfer-time spread has no clean closed form. It comes
+  from transfer-level events: how many STARTUP ramp rounds the fetch
+  takes (RTT-quantized → staircase), whether it hits a loss-recovery
+  stall (a heavy upper tail), and — because transfers on the far, slow
+  paths where BBR is deployed span many round trips — the periodic
+  *drain* in BBR's ProbeBW cycle, where it paces below line rate to
+  empty the queue before re-probing, so a transfer spanning that phase
+  is transiently throttled (the probe-up itself, if anything, speeds the
+  transfer; the hiccup is the drain). So the spread enters as the
+  empirically-measured per-hop *distribution* (the *jitter envelope*),
+  not a derived term.
+
+So the framework is salvaged by swapping the per-hop *input*, not the
+composition algebra: DeltaQ-as-measurement is CC-robust,
+DeltaQ-as-analytical-prediction is CC-specific. Yves's §5.6 conditional
+structure — the Binomial factor, the $G(t_v)/G(t)$ intuition — is
+untouched; only the shape of the per-hop input changes. See
+[`leios-fetch-scheme.md`'s congestion-control note](leios-fetch-scheme.md#congestion-control-bbr-on-the-big-ledger-channel)
+for the throughput quantification.
 
 ### Path-length distribution
 
@@ -392,8 +496,7 @@ or it is biased for boring reasons:
   certified EB $j$, record $\arg\max_i T_j^{(i)}$ (the round's
   slowest node) and analyse the pattern across EBs. Three
   qualitatively different regimes are possible — the same
-  three the LeiosFetch analysis names in its marginal-vs-joint
-  discussion (see
+  three the LeiosFetch analysis names (see
   [`leios-fetch-scheme.md`'s "What remains uncertain"](leios-fetch-scheme.md#what-remains-uncertain))
   — each implying a different intervention shape:
   - *Persistent.* Same handful of nodes are slowest repeatedly
@@ -504,18 +607,26 @@ measurement recipes.
 ### 3. Voter self-throttle (indirect improver)
 
 This lever is structurally different from 1, 2, 4, 5: it does not
-improve $F_{\text{full}\mid C}$ directly. It reshapes $P(C)$ (the
-marginal certification probability) by removing the slowest voters
-from the tally; certified rounds then have systematically better
-voter-arrival distributions than they otherwise would. Under
-positive cross-node correlation of $T_i$ (which is Yves's caveat 1
-and likely the real-world case), that improvement in voter timing
-correlates with improvement in non-voter timing, so
-$F_{\text{full}\mid C}$ is higher *on the rounds that certify* —
-but the base rate is unchanged.
+improve $F_{\text{full}\mid C}$ directly. It *lowers* $P(C)$ (the
+marginal certification probability) by discarding valid-but-marginal
+votes from the tally; the rounds that still certify then have
+systematically better voter-arrival distributions than they otherwise
+would. Under positive cross-node correlation of $T_i$ (which is Yves's
+caveat 1 and likely the real-world case), that better voter timing
+correlates with better non-voter timing, so $F_{\text{full}\mid C}$ is
+higher *on the rounds that certify* — but this is *selection*, not
+improvement: the mesh's actual diffusion is no faster, so the
+unconditional all-arrived rate is unchanged. What it *does* buy is a
+liveness-for-safety trade: because marginal voter-arrival correlates
+with slow non-voter arrival, abstaining preferentially declines to
+certify the rounds most likely to violate the safety property — fewer
+certifications, but the certified ones are the well-diffused ones.
 
-Trigger: a voter observing its own EB arrival approaching
-$t_v = 7\text{ s}$ can refuse to vote for that round.
+Trigger: a voter whose EB arrives *just inside* $t_v = 7\text{ s}$ —
+late enough that it is plainly on a slow path, though it could still
+cast a valid vote — voluntarily abstains. (Distinct from the hard
+deadline, which already drops voters that *miss* $t_v$; this drops
+marginal-but-in-time voters.)
 
 Runs into the observation-manipulation attack surface (Proposal A of
 `threat-model-additions.md`) — voters that self-throttle based on
