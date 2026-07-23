@@ -1508,113 +1508,16 @@ dominance of $F_{\text{full}\mid C}(14)^N$), the next round's
 certification fails for the same reason. The mesh is doing work
 each round but not making protocol progress — a livelock.
 
-**TxCache is necessary but not sufficient.** TxCache amortizes
-the TX-body diffusion component of the closure and (if it caches
-validation state deltas) some of the apply/reapply cost. Without
-it, retries pay full closure and full validation cost and the
-livelock enters much faster. But TxCache does not add capacity to
-the pieces it doesn't cover:
-
-- The EB body itself is a distinct network artifact and diffuses
-  per round regardless of what's in TxCache.
-- Vote and certRB diffusion are per-EB, TxCache-independent.
-- Interface-level network saturation (per
-  [`leios-report-gaps.md` gap 5](leios-report-gaps.md#5-per-node-interface-contention-across-concurrent-connections-is-not-modelled))
-  is a capacity problem TxCache doesn't touch.
-- Persistent slow nodes dominating $F_{\text{full}\mid C}(14)^N$
-  don't get faster because their TX-fetch was cached.
-- Under bursty multi-producer EBs with disjoint TX sets, cache
-  locality erodes exactly when it's most needed.
-
-Under sustained saturation on any of these axes, TxCache lowers
-the marginal cost of a failed round but does not raise the
-certification success rate above the underlying capacity ceiling.
-
-**What sustains it: tx-submission starvation.** The engine of the
-cascade is a competition for bandwidth. EB bodies, closure fetches,
-votes and certRBs are *time-critical* — they must diffuse within the
-round deadline — and the reactive closure-fetches a cache-miss forces
-are the most urgent of all, so under sustained max-size load this round
-traffic crowds out the *proactive* tx-submission gossip that
-pre-diffusion depends on. Starved, gossip falls behind: transactions no
-longer reach mempools *before* the EB that references them, so nodes
-cache-miss and must fetch the missing txs reactively — itself more
-time-critical load, starving gossip further. The loop is self-reinforcing
-and *bistable*: a healthy equilibrium (gossip ahead, cache-hits, cheap
-rounds) and a collapsed one (gossip starved, every closure ballooned, the
-ballooning sustaining the starvation). It is the shape behind π₁ climbing
-with utilisation — ≈ 0.44 cache-miss at >85 % load versus ≈ 0.06 at low
-load. The collapse is a *hysteresis, not a transient*: it does not clear
-as caches "warm," because the txs keep arriving only *reactively and
-late*, never *ahead* of the next EB as a cache-hit requires; and because
-the starvation is mesh-wide, honest producers taking over does not escape
-it — their gossiped txs are behind too, so honest rounds balloon and fail
-identically, while failed rounds recycle their transactions so the backlog
-persists without fresh arrival.
-
-**The relief that arrives regardless of our lever: a gap in block
-production.** Because production is Poisson, long interblock gaps recur in
-which no EB is minted; in one, the time-critical traffic pauses, the
-in-flight reactive fetches drain, and gossip reclaims the bandwidth —
-mempools catch up, caches warm *ahead* of the next EB, and when production
-resumes that EB certifies cheaply, flipping the mesh back to the healthy
-equilibrium and holding it there. The backlog is mempool-bounded, so a
-catch-up-length gap arrives with probability 1: on a sparse
-(Praos-cadence) schedule the collapse is a *repeated transient* that heals
-on the next long gap *whether or not the adaptive lever exists* — the gap
-is a natural throttle. Two caveats bound this free relief: it weakens as
-the EB-issuance rate rises (a dense schedule makes catch-up-length gaps
-rare — the sweep under *Measurement recipes* pins this), and it heals only
-this bandwidth-starvation route — a failure driven by voter saturation or
-vote-withholding is independent of production gaps. (Its adversarial
-exploitation is
-[`threat-model-additions.md`'s T42](threat-model-additions.md).) The lever
-below does *deliberately and immediately* what the gap does *passively and
-eventually*.
-
-**The stabilizing lever is adaptive body sizing at production
-time, not TxCache.** A producer observing degraded mesh health
-(previous-round certification outcome, a degraded local **delivery
-estimate**, mempool-vs-pre-diffusion gap) voluntarily
-caps $S_{EB\text{-tx}}$ below the CIP-0164 ceiling — cutting the
-per-round load until certification recovers. See
-[`leios-conditional-diffusion.md`'s lever 2](leios-conditional-diffusion.md#2-adaptive-body-sizing-at-production-time)
-and the [reader-view section](#concrete-adaptive-behaviours-it-enables)
-above. Voter self-throttle (runtime Rec 3 enforcement, lever 3)
-is complementary but weaker — it prevents committing to failing
-rounds but doesn't reduce the load producing them.
-
-TxCache's role in the safe regime is to make the *transient*
-retry period survivable while the adaptive lever converges to a
-sustainable body size. Under a well-tuned adaptive-sizing loop,
-TxCache is the amortization that keeps retry cost bounded during
-convergence. Under a mis-tuned or absent adaptive lever, TxCache
-alone does not prevent the runaway.
-
-#### The adversarial variant: two tiers
-
-An adversary maps onto the mechanism above in two tiers. The *cheap* tier is
-the work-side collapse kicked deliberately — max-size, cache-poisoned EBs
-(closure poisoning) on the slots it wins, plus a mempool flood — but it is
-stake-gated and body-size-dependent, so it self-heals just as above (the
-lever throttles honest rounds, or the next production gap clears them) and
-degrades throughput to a floor rather than livelocking. The *expensive* tier
-is the one that survives both escapes: a continuous, body-size-independent
-overload — voter-quorum saturation (T36/T37) plus vote-withholding (T21) —
-that fails even throttled honest rounds by clogging voter reception
-regardless of EB size, and that no production gap touches. Only there is
-honest backoff counterproductive: it donates the capacity the saturator
-reoccupies (the safe-directional boundary of
-[`improved-peer-ranking.md`](improved-peer-ranking.md#relative-signals-absolute-anchors)),
-so the stabiliser run unconditionally *accelerates* the collapse. The
-defences therefore split — enforcement and producer attribution for the
-cheap tier, resource defences (bandwidth caps, quorum hardening,
-reoccupation-gated backoff) for the expensive one:
-[`threat-model-additions.md`'s T42](threat-model-additions.md). The
-induced-failure recovery experiment below reproduces both: hold a producer
-subset at max body size and confirm honest rounds still recover (cheap tier);
-add continuous saturation of a committee slice (`tc netem`) plus withheld
-votes and confirm recovery does *not* occur (expensive tier).
+The mechanism behind this — why the work-side *self-damps* (mempool
+backpressure plus the retained closure cache), where a genuine *sustained*
+failure lives instead (**route (a)**, the non-tx / voter-saturation channel,
+versus the self-damping work-side **route (b)**), the adaptive-sizing
+**lever**, the **Praos fall-through floor** and its dependence on
+Praos-over-Leios mux priority, and the adversarial two-tier form — is
+developed in
+[`leios-queueing-theory.md`'s appendix](leios-queueing-theory.md#appendix-the-failure-mechanisms-in-detail).
+This section keeps the problem statement above and the measurements that
+bound it below.
 
 #### Measurement recipes
 
@@ -1635,15 +1538,29 @@ instrumentation.
   systematically grows after a failure, that's the direct
   feedback signature. Available today from block-production
   traces.
-- *Mempool depth trajectory across consecutive-failure runs.*
-  Does depth grow monotonically during a failure sequence, or
-  does it stabilize? Unbounded growth signals the runaway. From
-  the mempool-measurements dataset. Note that dataset already
-  carries a static hint of the load→π₁ coupling this cascade
-  depends on: its us-east-2 node shows π₁ ≈ 0.44 at >85%
-  utilisation versus ≈ 0.06 at low load — i.e. cache-miss rate
-  (and hence per-round closure-fetch cost) climbs sharply with
-  utilisation, exactly the feedback direction the runaway needs.
+- *Mempool occupancy trajectory across consecutive-failure runs.*
+  Track depth *and capacity*: reaching capacity and staying there
+  is the full-mempool **backpressure** regime (expected under
+  sustained overload — new admissions defer and inbound tx-pulls
+  quiesce), not by itself the runaway; the runaway question is
+  answered by the self-damping series below, not by depth. From
+  the mempool-measurements dataset, which already carries a static
+  hint of the load→π₁ coupling: its us-east-2 node shows π₁ ≈ 0.44
+  at >85% utilisation versus ≈ 0.06 at low load — cache-miss rate
+  (and per-round closure-fetch cost) climbs sharply with
+  utilisation, the direction that drives the work-side load up
+  before caching damps it.
+- *Self-damping vs sustained — the per-round series.* The work-side
+  signature is whether the reactive load *decays*. Log, per round:
+  the closure cache-miss fraction, closure-fetch bytes split
+  hit/miss, TxCache occupancy, and the inbound-tx-pull backpressure
+  flag. A miss fraction falling round over round while pulls are
+  backpressured off is the benign self-damping stall; one that
+  stays flat or climbs is a *non-self-damping* channel — disjoint-tx
+  cache-locality erosion, or a route-(a) failure caching cannot
+  touch — which is the case that actually sustains. It is also what
+  distinguishes a *decaying* failure-autocorrelation (self-damping)
+  from a *persistent* one (route (a)).
 
 **Quantifying TxCache's role.** Splits the retry-cost savings
 attributable to TxCache from other sources.
@@ -1676,7 +1593,13 @@ Controlled experiments that induce the failure mode.
   inject a controlled network shock via `tc netem` — then
   observe recovery: how many rounds until certification returns
   to baseline, and whether the trajectory is monotone or
-  oscillatory. Signatures per item 4 above.
+  oscillatory. Signatures per item 4 above. This also separates the
+  [two adversarial tiers](leios-queueing-theory.md#the-adversarial-variant-two-tiers):
+  hold a producer subset at max body size and confirm honest rounds still
+  recover (cheap, self-healing tier); add *continuous* saturation of a
+  committee slice (`tc netem`) plus withheld votes and confirm recovery does
+  *not* occur (expensive tier) — the livelock-onset boundary should appear
+  only with the continuous channel present.
 - *Time-to-recovery distribution.* Across many induced failures
   at different load levels, measure
   $\Pr(\text{recovery within } k \text{ rounds})$ as a function
@@ -1729,6 +1652,56 @@ body sizing, calibrate its response.
   during heavy-round windows — signals whether the network layer
   is the binding constraint.
 
+**Traces for cascade replay.** The analyses above are point measurements,
+mostly from existing datasets; *replaying* an episode — re-running it under a
+counterfactual TxCache size, EB-issuance rate, lever setting, or mux priority
+— needs the cascade's *inputs* logged per node per round: the same "log the
+inputs, not the output" principle as [*Traces for offline
+study*](#traces-for-offline-study), but for the cascade rather than the
+belief. One record per node per round (heavy — sample it, or enable it only
+during induced-failure runs), on the shared monotonic clock with a slot/round
+ref:
+
+- **mempool** — occupancy vs capacity, and a tx-id-set digest (rolling hash
+  or bloom) so cross-node fragmentation is reconstructable;
+- **tx-submission** — the inbound-pull backpressure flag and outbound serve
+  activity (the mechanism: pulling quiesces on a full mempool, serving does
+  not);
+- **the EB** seen or produced — its referenced tx-id set (or digest) and
+  advertised size (feeds the disjoint-tx / overlap analysis);
+- **closure-fetch** — bytes and tx count split cache-hit/miss, `T_wait`, and
+  `arrived_from_peer`;
+- **TxCache** — occupancy, hit/miss counts, and evictions (the bounded-cache
+  gap);
+- **the deadline budget** — time consumed by EB-body diffusion,
+  closure-fetch, apply/reapply, vote collection, and certRB diffusion, each
+  against the round deadline, so a failure attributes to the work-side or to
+  a route-(a) component;
+- **the base chain (RB)** — whether the round's ranking block carried a
+  certificate or *fell through* to carrying txs directly, and in the
+  fall-through case the tx count / bytes it drained (the Praos floor
+  engaging, and at what rate — distinguishes *healed at the floor* from
+  *above the floor*);
+- **base-chain diffusion vs the Praos bound** — the RB's own diffusion time
+  (cert- or tx-carrying) against Praos's ~5 s Δ, so a *crash through* the
+  floor — the base chain itself missing its bound — is visible, not just a
+  Leios-layer failure;
+- **egress contention** — the shared bearer's state (queue depth /
+  oldest-byte-age / socket-write-block latency, per the cross-referenced
+  track.md items, but recorded *per round*) and the RB-vs-closure sharing on
+  it, so a delayed RB attributes to *self-inflicted* bufferbloat (Leios
+  closures crowding the base-chain block) rather than external degradation;
+- **outcome** — certified / failed + mode; for a voter, voted /
+  missed-deadline / withheld.
+
+With this, an episode replays as a simulation seeded by the logged arrivals,
+EB contents, and topology: it confirms the mechanism (self-damping versus a
+sustained channel), attributes the binding constraint, separates a collapse
+that *healed at the Praos floor* from one that *crashed through it*, and
+answers the counterfactuals — would a larger cache, a sparser EB schedule,
+the lever, or Praos-over-Leios mux priority (WFQ / a separate bearer) have
+changed the outcome — that the point analyses alone cannot.
+
 #### Cross-references
 
 - [`leios-report-gaps.md` gap 4](leios-report-gaps.md#4-round-to-round-feedback-and-recovery-dynamics)
@@ -1740,6 +1713,11 @@ body sizing, calibrate its response.
 - [`leios-overlap.md`'s "Where the fit is not clean"](leios-overlap.md#where-the-fit-is-not-clean)
   — treats TxCache as a scalar π₁, which is the framing this
   section extends into dynamic-stability terms.
+- [`leios-queueing-theory.md`](leios-queueing-theory.md) — reads this whole
+  failure mode through queueing/performance theory (non-work-conservation,
+  metastability, the reflecting Praos floor, regeneration via production
+  gaps, order-statistic fragility), giving the narrative here its structural
+  underpinning.
 
 ### The practical shape of a "blended-diffusion investigation" campaign
 
@@ -1932,6 +1910,16 @@ weights must be runtime-adjustable per protocol instance, or urgent
 certified-EB fetches go on the high-weight instance. See
 [`leios-report-gaps.md` gap 17](leios-report-gaps.md#17-praos-over-leios-prioritization-and-intra-connection-head-of-line-blocking)
 for the gap framing; none of these pieces is merged to `main` yet.
+
+This weighting is *part of* what the sustained-overload **Praos fall-through
+floor** needs: on the default fair round-robin a large closure bufferbloats
+the egress and can delay the fallback base-chain block meant to floor a
+livelock at Praos, so Leios overload can degrade the base chain rather than
+merely degrade *to* it. WFQ schedules the base-chain SDUs ahead, but cannot
+undo a closure already ahead in the same connection's TCP sequence space —
+that residual needs the connection separation below (or QUIC). Until both
+land, the floor is not guaranteed — see the Praos floor in
+[`leios-queueing-theory.md`'s appendix](leios-queueing-theory.md#appendix-the-failure-mechanisms-in-detail).
 
 ## Connection separation for latency-critical traffic
 
